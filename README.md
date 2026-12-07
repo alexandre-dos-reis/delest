@@ -32,8 +32,8 @@ Si vous cherchez un cluster multi-machines, regardez plutôt des outils comme Un
 **Sur le serveur :**
 
 - Linux avec systemd et cgroup v2
-- En mode rootful : utilisateur SSH root ou membre du groupe `delest` (voir `docs/adr/0002-groupe-delest-rootful.md`)
-- Podman avec Quadlet (4.4 minimum, une version récente est recommandée pour `Notify=healthy` et les unités modèles)
+- Un accès SSH **en root**, quel que soit le mode (voir `docs/adr/0004-connexion-root-et-installation-podman.md`)
+- Une distribution utilisant apt ou dnf et fournissant **Podman 6.2.1 ou plus récent** : `delest init` l'installe ou le met à jour
 - Un accès SSH (clé recommandée)
 
 **Sur votre poste :** un client `ssh` et le binaire `delest`.
@@ -53,8 +53,8 @@ cargo install --path .
 ## Démarrage rapide
 
 ```bash
-# 1. Préparer l'hôte (pour l'instant : vérifie seulement la connexion SSH)
-delest init deploy@203.0.113.10
+# 1. Préparer l'hôte : installe ou met à jour Podman (6.2.1 minimum)
+delest init root@203.0.113.10
 
 # 2. Voir ce qui changerait, sans rien modifier
 delest plan
@@ -76,8 +76,8 @@ Tout se déclare dans un seul fichier, `delest.yaml`, que delest cherche dans le
 project: monapp
 
 hosts:
-  prod-1:  { address: deploy@203.0.113.10, mode: rootful }
-  staging: { address: deploy@203.0.113.20, mode: rootless }
+  prod-1:  { address: root@203.0.113.10, mode: rootful }
+  staging: { address: root@203.0.113.20, mode: rootless }
 
 volumes:
   app-db: {}
@@ -135,7 +135,8 @@ Une adresse s'écrit `[user@]host[:port]`. Sans utilisateur ni port, ce sont ceu
 
 | Commande | Rôle |
 |---|---|
-| `delest init <adresse>` | Vérifie la connexion SSH (`[user@]host[:port]`). À venir : vérifie Podman et cgroup v2, crée les dossiers, active `linger` en mode rootless |
+| `delest init <adresse>` | Se connecte en root (`[root@]host[:port]`) et installe Podman, ou le met à jour s'il est plus ancien que 6.2.1. À venir : vérifie cgroup v2, crée les dossiers, active `linger` en mode rootless |
+| `delest generate <dossier>` | Génère les fichiers Quadlet de `./delest.yaml` dans un dossier local, sans connexion, pour les relire |
 | `delest plan` | Valide la description, génère les fichiers Quadlet et les compare au serveur, sans rien changer |
 | `delest apply` | Génère, envoie, valide, recharge systemd, redémarre les services modifiés et attend leur état sain |
 | `delest status` | État des services systemd et des conteneurs |
@@ -192,7 +193,7 @@ Conseil : gardez le déploiement dans un **dépôt d'infrastructure séparé** d
 
 ## Sécurité
 
-- Utilisez une **clé SSH dédiée** au déploiement, sur un compte aux droits restreints.
+- delest se connecte en **root** : utilisez une **clé SSH dédiée** au déploiement et protégez-la en conséquence (secret de CI, agent SSH).
 - delest accepte la clé d'un hôte inconnu à la première connexion (`StrictHostKeyChecking=accept-new`), puis refuse toute clé qui change. Pour vérifier l'empreinte dès le départ, ajoutez-la vous-même à `known_hosts` avant le premier `delest init`.
 - delest n'exécute que des commandes `systemctl`, `journalctl` et de gestion de fichiers dans les dossiers Quadlet : aucun code de votre dépôt n'est exécuté sur le serveur par l'outil lui-même.
 - Les valeurs sensibles (mots de passe, jetons) ne doivent pas figurer dans `delest.yaml` : utilisez l'interpolation `${VAR}` alimentée par les secrets de votre CI. delest ne gère pas encore les secrets Podman : la valeur est écrite en clair dans le fichier Quadlet sur l'hôte.

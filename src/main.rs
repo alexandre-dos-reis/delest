@@ -1,6 +1,10 @@
+mod description;
+mod podman;
 mod ssh;
 
-use anyhow::Result;
+use std::path::PathBuf;
+
+use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 
 #[derive(Parser)]
@@ -12,10 +16,15 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Vérifie la connexion SSH à un hôte
+    /// Prépare un hôte : connexion en root, installation ou mise à jour de Podman
     Init {
-        /// [user@]host[:port] (port 22 ou celui de ~/.ssh/config par défaut)
+        /// [root@]host[:port] (port 22 ou celui de ~/.ssh/config par défaut)
         adresse: String,
+    },
+    /// Génère les fichiers Quadlet de ./delest.yaml dans un dossier local
+    Generate {
+        /// Dossier de sortie (créé si besoin)
+        dossier: PathBuf,
     },
 }
 
@@ -24,10 +33,22 @@ async fn main() -> Result<()> {
     match Cli::parse().command {
         Command::Init { adresse } => {
             let session = ssh::connect(&ssh::Adresse::parse(&adresse)?).await?;
-            let user = ssh::run(&session, "id", &["-un"]).await?;
             let host = ssh::run(&session, "hostname", &[]).await?;
+            let version = podman::installer(&session).await;
             session.close().await?;
-            println!("connecté à {user}@{host}");
+            println!("{host} : Podman {}", version?);
+        }
+        Command::Generate { dossier } => {
+            let yaml = std::fs::read_to_string("delest.yaml").context("lecture de ./delest.yaml")?;
+            let d = description::Description::parse(&yaml)?;
+            for s in d.sans_healthcheck() {
+                eprintln!("attention : le service « {s} » n'a pas de healthcheck");
+            }
+            std::fs::create_dir_all(&dossier)?;
+            for u in d.unites(|v| std::env::var(v).ok())? {
+                std::fs::write(dossier.join(&u.fichier), u.contenu)?;
+                println!("{}", u.fichier);
+            }
         }
     }
     Ok(())

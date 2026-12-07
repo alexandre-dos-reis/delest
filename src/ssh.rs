@@ -45,7 +45,7 @@ impl Adresse {
 }
 
 /// Options SSH d'une Adresse ; ce qui n'est pas fixé ici vient de `~/.ssh/config`.
-fn builder(adresse: &Adresse) -> SessionBuilder {
+pub(crate) fn builder(adresse: &Adresse) -> SessionBuilder {
     let mut b = SessionBuilder::default();
     b.known_hosts_check(KnownHosts::Add) // accept-new, explicite (ADR 0001)
         .connect_timeout(Duration::from_secs(10));
@@ -63,7 +63,7 @@ pub async fn connect(adresse: &Adresse) -> Result<Session> {
     connect_with(adresse, builder(adresse)).await
 }
 
-async fn connect_with(adresse: &Adresse, b: SessionBuilder) -> Result<Session> {
+pub(crate) async fn connect_with(adresse: &Adresse, b: SessionBuilder) -> Result<Session> {
     b.connect_mux(&adresse.host)
         .await
         .with_context(|| format!("connexion SSH à « {} » impossible", adresse.host))

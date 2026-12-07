@@ -19,8 +19,6 @@ La manière dont Podman tourne sur un **Hôte** : `rootful` (services système) 
 La session SSH ouverte vers un **Hôte** à son **Adresse**, par laquelle passent toutes les commandes distantes.
 _Avoid_: session, lien
 
-**Groupe delest**:
-Le groupe Unix d'un **Hôte** en **Mode** `rootful` dont les membres peuvent gérer les unités Quadlet sans être root.
 
 **Description**:
 Le fichier YAML, écrit par le consommateur, qui déclare un **Projet** : ses **Hôtes**, **Services**, **Réseaux** et **Volumes**.
