@@ -1,0 +1,15 @@
+[package]
+name = "delest"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+anyhow = "1.0.105"
+clap = { version = "4.6.10", features = ["derive"] }
+openssh = { version = "0.11.6", default-features = false, features = ["native-mux"] }
+tokio = { version = "1.54.1", features = ["rt", "macros"] }
+
+[dev-dependencies]
+tempfile = "3.27.0"
+testcontainers = "0.28.0"
+tokio = { version = "1.54.1", features = ["rt", "macros"] }

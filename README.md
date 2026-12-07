@@ -31,6 +31,7 @@ Si vous cherchez un cluster multi-machines, regardez plutôt des outils comme Un
 **Sur le serveur :**
 
 - Linux avec systemd et cgroup v2
+- En mode rootful : utilisateur SSH root ou membre du groupe `delest` (voir `docs/adr/0002-groupe-delest-rootful.md`)
 - Podman avec Quadlet (4.4 minimum, une version récente est recommandée pour `Notify=healthy` et les unités modèles)
 - Un accès SSH (clé recommandée)
 
@@ -51,8 +52,8 @@ cargo install --path .
 ## Démarrage rapide
 
 ```bash
-# 1. Préparer le serveur (vérifie Podman, cgroup v2, crée les dossiers)
-delest init prod-1
+# 1. Préparer l'hôte (pour l'instant : vérifie seulement la connexion SSH)
+delest init deploy@203.0.113.10
 
 # 2. Voir ce qui changerait, sans rien modifier
 delest plan
@@ -128,13 +129,15 @@ address = "deploy@203.0.113.20"
 mode    = "rootless"
 ```
 
-L'authentification SSH passe par votre configuration habituelle (`~/.ssh/config`, agent SSH).
+L'authentification SSH passe par votre configuration habituelle (`~/.ssh/config`, agent SSH). Elle doit se faire sans saisie : une clé protégée par une phrase de passe doit être chargée dans l'agent (`ssh-add`).
+
+Une adresse s'écrit `[user@]host[:port]`. Sans utilisateur ni port, ce sont ceux de `~/.ssh/config` qui s'appliquent (port 22 par défaut). Les alias de `~/.ssh/config` fonctionnent. IPv6 n'est pas encore pris en charge.
 
 ## Commandes
 
 | Commande | Rôle |
 |---|---|
-| `delest init <hôte>` | Vérifie Podman et cgroup v2, crée les dossiers, active `linger` en mode rootless |
+| `delest init <adresse>` | Vérifie la connexion SSH (`[user@]host[:port]`). À venir : vérifie Podman et cgroup v2, crée les dossiers, active `linger` en mode rootless |
 | `delest plan` | Compare les fichiers locaux au serveur et valide le résultat, sans rien changer |
 | `delest apply` | Envoie, valide, recharge systemd, redémarre les services modifiés et attend leur état sain |
 | `delest status` | État des services systemd et des conteneurs |
@@ -192,7 +195,7 @@ Conseil : gardez le déploiement dans un **dépôt d'infrastructure séparé** d
 ## Sécurité
 
 - Utilisez une **clé SSH dédiée** au déploiement, sur un compte aux droits restreints.
-- Vérifiez l'empreinte de l'hôte (`known_hosts`) plutôt que d'accepter n'importe quelle clé.
+- delest accepte la clé d'un hôte inconnu à la première connexion (`StrictHostKeyChecking=accept-new`), puis refuse toute clé qui change. Pour vérifier l'empreinte dès le départ, ajoutez-la vous-même à `known_hosts` avant le premier `delest init`.
 - delest n'exécute que des commandes `systemctl`, `journalctl` et de gestion de fichiers dans les dossiers Quadlet : aucun code de votre dépôt n'est exécuté sur le serveur par l'outil lui-même.
 - Les valeurs sensibles (mots de passe, jetons) ne doivent pas figurer dans les fichiers Quadlet versionnés : utilisez les secrets Podman ou un fichier d'environnement géré à part.
 
@@ -217,10 +220,13 @@ Conseil : gardez le déploiement dans un **dépôt d'infrastructure séparé** d
 
 ## Développement
 
+La version de Rust est fixée dans `mise.toml`. Docker (pour les tests) n'est pas géré par mise.
+
 ```bash
+mise install        # installe la toolchain Rust du projet
 cargo build
-cargo test
-cargo run -- plan
+cargo test          # nécessite Docker : lance un sshd Debian via testcontainers
+cargo run -- init <adresse>
 ```
 
 Les contributions sont les bienvenues : ouvrez une issue pour discuter avant une grosse modification.
