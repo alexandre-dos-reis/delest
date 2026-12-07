@@ -3,7 +3,7 @@
 **Délestez vos déploiements.**
 Un outil léger et rapide, écrit en Rust, pour déployer des conteneurs Podman avec Quadlet et systemd.
 
-> **Statut : pré-alpha.** Ce README décrit la conception cible. Seules `delest init` et `delest generate` sont implémentées ; `plan`, `apply`, `status`, `logs` et `rollback` sont à venir.
+> **Statut : pré-alpha.** Ce README décrit la conception cible. `init`, `generate`, `plan` et `apply` sont implémentées ; `status`, `logs`, `rollback` et les options communes sont à venir.
 
 ---
 
@@ -58,10 +58,10 @@ delest init root@203.0.113.10
 # 2. Relire les fichiers Quadlet générés depuis ./delest.yaml
 delest generate out/
 
-# 3. Voir ce qui changerait sur l'hôte, sans rien modifier (à venir)
+# 3. Voir ce qui changerait sur l'hôte, sans rien modifier
 delest plan
 
-# 4. Appliquer (à venir)
+# 4. Appliquer
 delest apply
 
 # 5. Vérifier (à venir)
@@ -141,7 +141,7 @@ Une adresse s'écrit `[root@]host[:port]`. Sans utilisateur ni port, ce sont ceu
 
 | Commande | Rôle |
 |---|---|
-| `delest init <adresse>` | Se connecte en root (`[root@]host[:port]`) et installe Podman, ou le met à jour s'il est plus ancien que 6.2.1. À venir : crée l'utilisateur `delest` et active son `linger`, installe le reverse proxy et sa redirection nftables, vérifie cgroup v2 |
+| `delest init <adresse>` | Se connecte en root (`[root@]host[:port]`), installe Podman ou le met à jour s'il est plus ancien que 6.2.1, crée l'utilisateur `delest` et active son `linger`, installe le reverse proxy et la redirection nftables de 80 et 443, et ouvre 8080/8443 dans firewalld s'il est actif. Peut être relancée sans risque |
 | `delest generate <dossier>` | Génère les fichiers Quadlet et les sites du reverse proxy (`<projet>.caddy`) de `./delest.yaml` dans un dossier local, sans connexion, pour les relire |
 | `delest plan` | Valide la description, génère les fichiers Quadlet et les compare au serveur, sans rien changer |
 | `delest apply` | Génère, envoie, valide, recharge systemd, redémarre les services modifiés et attend leur état sain |
@@ -149,19 +149,23 @@ Une adresse s'écrit `[root@]host[:port]`. Sans utilisateur ni port, ce sont ceu
 | `delest logs <service> [-f]` | Journaux d'un service (`journalctl -u`) |
 | `delest rollback <service>` | Revient à la version précédente des fichiers |
 
-Options communes : `--host <nom>` pour cibler un hôte, `--service <nom>` pour un seul service, `--yes` pour ne pas demander de confirmation (CI).
+`plan` et `apply` traitent les hôtes de `delest.yaml` un par un. `apply` applique directement, sans demander de confirmation : lancez `plan` d'abord.
+
+À venir : `--host <nom>` pour cibler un hôte, `--service <nom>` pour un seul service.
 
 `delest` retourne un code de sortie non nul en cas d'échec, ce qui le rend utilisable dans un pipeline.
 
 ## Comment fonctionne `apply`
 
-1. **Génération** : delest valide `delest.yaml` et en génère les fichiers Quadlet (`.container`, `.network`, `.volume`), puis compare le hash de chacun à celui du serveur.
-2. **Envoi** des seuls fichiers modifiés dans un dossier temporaire sur le serveur.
-3. **Validation** avec le générateur Quadlet en mode essai (`podman-system-generator --dryrun`, restreint au dossier temporaire via `QUADLET_UNIT_DIRS`). En cas d'erreur, **rien n'est modifié** sur le système réel.
-4. **Sauvegarde** de la version précédente, puis remplacement atomique des fichiers.
-5. **`systemctl --user daemon-reload`** pour l'utilisateur `delest`, redémarrage des services modifiés dans l'ordre de leurs dépendances (`depends_on`), puis rechargement du reverse proxy sans coupure si les sites du projet ont changé.
-6. **Attente** de l'état actif (avec un `healthcheck`, jusqu'à ce qu'il passe).
-7. **En cas d'échec** : restauration des anciens fichiers, rechargement, redémarrage, et affichage de la fin des journaux du service en échec.
+1. **Comparaison** : delest valide `delest.yaml`, en génère les fichiers Quadlet et les sites du reverse proxy, puis les compare au contenu actuel de l'hôte. Un domaine déjà publié par un autre projet arrête tout.
+2. **Validation** de l'ensemble des fichiers qu'aurait l'hôte, avec le générateur Quadlet en mode essai (`quadlet -user -dryrun`) dans un dossier temporaire. En cas d'erreur, **rien n'est modifié**.
+3. **Préparation** : création des dossiers montés (`~delest/<projet>/…`) et téléchargement des images modifiées, avant d'arrêter quoi que ce soit.
+4. **Remplacement atomique** des fichiers modifiés et retrait de ceux qui ont disparu de `delest.yaml`, après l'arrêt de leurs services.
+5. **`systemctl --user daemon-reload`** pour l'utilisateur `delest`, puis redémarrage des services modifiés, dans l'ordre de leurs dépendances (`depends_on`). Avec un `healthcheck`, le démarrage attend que le service soit sain.
+6. **En cas d'échec** : affichage de la fin des journaux du service en échec, puis restauration des anciens fichiers et redémarrage de l'ancienne version.
+7. **Reverse proxy** : si les sites du projet ont changé, ils sont rechargés sans coupure. S'ils sont refusés, les précédents sont remis.
+
+> Sans `healthcheck`, un service est considéré comme démarré dès que son conteneur est lancé : un conteneur qui s'arrête aussitôt n'est pas détecté, et le retour arrière ne se déclenche pas.
 
 Un service, réseau ou volume retiré de `delest.yaml` est arrêté et son fichier Quadlet supprimé, ce que `plan` annonce. Les **données** d'un volume ne sont jamais effacées. delest ne gère que les fichiers qu'il a lui-même déposés (repérés par un commentaire d'en-tête) : il ne supprime jamais ce que vous avez posé à la main.
 
@@ -206,7 +210,7 @@ jobs:
           chmod 600 ~/.ssh/id_ed25519
           ssh-keyscan -H ${{ secrets.DEPLOY_HOST }} >> ~/.ssh/known_hosts
       - name: Déployer
-        run: delest apply --yes
+        run: delest apply
         working-directory: deploy
 ```
 
@@ -221,12 +225,11 @@ Conseil : gardez le déploiement dans un **dépôt d'infrastructure séparé** d
 
 ## Feuille de route
 
-- [x] `init` : connexion root, installation ou mise à jour de Podman 6.2.1
+- [x] `init` : connexion root, Podman 6.2.1, utilisateur `delest`, reverse proxy Caddy et redirection nftables
 - [x] Génération des fichiers Quadlet et des sites du reverse proxy depuis `delest.yaml` (`generate`)
-- [ ] `init` : utilisateur `delest`, reverse proxy Caddy et redirection nftables
-- [ ] MVP : un hôte, JSON Schema, `plan`, `apply`, `status`, `logs`
-- [ ] Sauvegarde et `rollback`
-- [ ] Attente de la santé (`healthcheck`) et journaux en cas d'échec
+- [x] `plan` et `apply`, avec validation préalable, attente de la santé, journaux et retour arrière en cas d'échec
+- [ ] JSON Schema, `status`, `logs`, `--host`, `--service`
+- [ ] `rollback` vers une version antérieure (hors échec de déploiement)
 - [ ] Plusieurs hôtes pour un même environnement (en parallèle ou un par un ; certificats partagés à prévoir)
 - [ ] `replicas` et mises à jour sans coupure (plusieurs conteneurs par service, redémarrage séquentiel derrière un reverse proxy)
 - [ ] Secrets Podman
@@ -254,6 +257,7 @@ mise install        # installe la toolchain Rust du projet
 cargo build
 cargo test          # nécessite Docker : lance un sshd Debian via testcontainers
 cargo test -- --ignored installation_reelle   # installe Podman sur un Fedora (lent, réseau)
+cargo test -- --ignored deploiement_reel      # init + apply sur un Fedora avec systemd (conteneur privilégié, réseau)
 delest init <adresse>   # avec mise activé, le binaire de target/debug est dans le PATH du projet
 ```
 

@@ -10,9 +10,7 @@ pub const VERSION_MIN: (u32, u32, u32) = (6, 2, 1);
 /// Vérifie que la Connexion est en root, puis installe ou met à jour Podman jusqu'à `VERSION_MIN`.
 /// Renvoie la version installée.
 pub async fn installer(session: &Session) -> Result<String> {
-    if run(session, "id", &["-u"]).await? != "0" {
-        bail!("delest doit se connecter en root (utilisez root@<hôte>)");
-    }
+    exiger_root(session).await?;
     let avant = version(session).await;
     if let Some(v) = &avant
         && suffisante(v)
@@ -39,6 +37,14 @@ pub async fn installer(session: &Session) -> Result<String> {
         Some(v) => bail!("la distribution de l'hôte fournit Podman {v}, delest exige {} ou plus récent", min()),
         None => bail!("Podman introuvable après {action}"),
     }
+}
+
+/// La Connexion doit être en root (ADR 0004).
+pub async fn exiger_root(session: &Session) -> Result<()> {
+    if run(session, "id", &["-u"]).await? != "0" {
+        bail!("delest doit se connecter en root (utilisez root@<hôte>)");
+    }
+    Ok(())
 }
 
 async fn version(session: &Session) -> Option<String> {

@@ -24,7 +24,6 @@ pub struct Description {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(dead_code)] // lue par `apply` (à venir)
 pub struct Hote {
     pub address: String,
 }
@@ -85,7 +84,15 @@ pub struct Unite {
     pub contenu: String,
 }
 
-const EN_TETE: &str = "# Généré par delest à partir de delest.yaml, ne pas modifier.\n";
+/// Première ligne de chaque fichier généré : `apply` ne touche qu'aux fichiers qui portent celle de son Projet.
+pub fn en_tete(projet: &str) -> String {
+    format!("# Généré par delest pour le projet {projet}, ne pas modifier.\n")
+}
+
+/// Domaines servis par un fichier de sites généré par `sites()`.
+pub fn domaines(sites: &str) -> impl Iterator<Item = &str> {
+    sites.lines().filter_map(|l| l.strip_suffix(" {")).map(|d| d.trim_start_matches("http://"))
+}
 const RESEAU_DEFAUT: &str = "default";
 /// Réseau créé par `init`, partagé entre le Reverse proxy et les Services publiés sous un domaine.
 const RESEAU_PROXY: &str = "delest-reverse-proxy";
@@ -103,6 +110,7 @@ impl Description {
     pub fn parse(yaml: &str) -> Result<Self> {
         let d: Self = serde_saphyr::from_str(yaml).context("delest.yaml invalide")?;
         nom_valide("project", &d.project)?;
+        ensure!(d.project != "delest", "project « delest » : nom réservé (reverse proxy)");
         for (nom, h) in &d.hosts {
             nom_valide("hôte", nom)?;
             Adresse::parse(&h.address).with_context(|| format!("hôte « {nom} »"))?;
@@ -129,6 +137,13 @@ impl Description {
     /// Services sans `healthcheck`, à signaler à l'utilisateur.
     pub fn sans_healthcheck(&self) -> impl Iterator<Item = &str> {
         self.services.iter().filter(|(_, s)| s.healthcheck.is_none()).map(|(n, _)| n.as_str())
+    }
+
+    /// Dossiers relatifs montés par les Services, sous la forme `<projet>/<chemin>`.
+    pub fn dossiers(&self) -> Vec<String> {
+        let vols = self.services.values().flat_map(|s| &s.volumes);
+        let rel = vols.filter_map(|v| v.split_once(':')?.0.strip_prefix("./"));
+        rel.map(|r| format!("{}/{r}", self.project)).collect::<BTreeSet<_>>().into_iter().collect()
     }
 
     /// Génère les Unités ; `env` fournit les valeurs des `${VAR}`.
@@ -214,7 +229,7 @@ impl Description {
                 }
             }
 
-            let mut contenu = EN_TETE.to_string();
+            let mut contenu = en_tete(p);
             if !unit.is_empty() {
                 write!(contenu, "\n[Unit]\n{unit}")?;
             }
@@ -235,13 +250,13 @@ impl Description {
         for nom in self.networks.keys().map(String::as_str).chain(defaut) {
             unites.push(Unite {
                 fichier: format!("{p}-{nom}.network"),
-                contenu: format!("{EN_TETE}\n[Network]\nNetworkName={p}-{nom}\n"),
+                contenu: format!("{}\n[Network]\nNetworkName={p}-{nom}\n", en_tete(p)),
             });
         }
         for nom in self.volumes.keys() {
             unites.push(Unite {
                 fichier: format!("{p}-{nom}.volume"),
-                contenu: format!("{EN_TETE}\n[Volume]\nVolumeName={p}-{nom}\n"),
+                contenu: format!("{}\n[Volume]\nVolumeName={p}-{nom}\n", en_tete(p)),
             });
         }
         Ok(unites)
@@ -250,7 +265,7 @@ impl Description {
     /// Sites du Reverse proxy pour ce Projet (format Caddyfile), `None` si rien n'est publié sous un domaine.
     pub fn sites(&self) -> Result<Option<Unite>> {
         let p = &self.project;
-        let mut contenu = EN_TETE.to_string();
+        let mut contenu = en_tete(p);
         for (nom, s) in &self.services {
             for entree in &s.ports {
                 if let Port::Web { domaine, port, https } = port(entree)? {
@@ -259,7 +274,7 @@ impl Description {
                 }
             }
         }
-        Ok((contenu.len() > EN_TETE.len()).then(|| Unite { fichier: format!("{p}.caddy"), contenu }))
+        Ok((contenu.len() > en_tete(p).len()).then(|| Unite { fichier: format!("{p}.caddy"), contenu }))
     }
 }
 
@@ -349,6 +364,8 @@ fn interpoler(s: &str, env: impl Fn(&str) -> Option<String>) -> Result<String> {
 mod tests {
     use super::*;
 
+    const EN_TETE: &str = "# Généré par delest pour le projet monapp, ne pas modifier.\n";
+
     const EXEMPLE: &str = r#"
 project: monapp
 hosts:
@@ -395,7 +412,7 @@ services:
         );
         assert_eq!(
             u[0].contenu,
-            "# Généré par delest à partir de delest.yaml, ne pas modifier.
+            "# Généré par delest pour le projet monapp, ne pas modifier.
 
 [Unit]
 Requires=monapp-app-db.service
@@ -475,6 +492,7 @@ WantedBy=default.target
             ("services: { a: { image: i, environment: { 1X: v } } }", "invalide"),
             ("services: { a/b: { image: i } }", "service « a/b »"),
             ("networks: { default: {} }", "réservé"),
+            ("project: delest\nhosts: {}\n", "réservé"),
         ] {
             let yaml = if yaml.starts_with("project") { yaml.to_string() } else { format!("{base}{yaml}") };
             let err = format!("{:#}", unites(&yaml).unwrap_err());
@@ -497,6 +515,12 @@ WantedBy=default.target
             )
         );
         assert!(Description::parse("project: p\nhosts: {}\n").unwrap().sites().unwrap().is_none());
+        assert_eq!(domaines(&site.contenu).collect::<Vec<_>>(), ["app.example.com", "www.example.com", "http.example.com"]);
+    }
+
+    #[test]
+    fn dossiers() {
+        assert_eq!(Description::parse(EXEMPLE).unwrap().dossiers(), ["monapp/conf"]);
     }
 
     #[test]

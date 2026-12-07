@@ -3,7 +3,8 @@
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
-use openssh::{KnownHosts, Session, SessionBuilder};
+use openssh::{KnownHosts, Session, SessionBuilder, Stdio};
+use tokio::io::AsyncWriteExt;
 
 /// Destination SSH `[user@]host[:port]` ; ce qui manque est laissé à `~/.ssh/config` (port 22 par défaut).
 #[derive(Debug, PartialEq)]
@@ -82,6 +83,46 @@ pub async fn run(session: &Session, program: &str, args: &[&str]) -> Result<Stri
     Ok(String::from_utf8(out.stdout)?.trim().to_string())
 }
 
+/// Contenu d'un fichier distant, `None` s'il n'existe pas.
+pub async fn lire(session: &Session, chemin: &str) -> Result<Option<String>> {
+    let out = session.command("sh").args(["-c", r#"[ -f "$1" ] || exit 3; cat "$1""#, "sh", chemin]).output().await?;
+    match out.status.code() {
+        Some(0) => Ok(Some(String::from_utf8(out.stdout)?)),
+        Some(3) => Ok(None),
+        _ => bail!("lecture de {chemin} impossible : {}", String::from_utf8_lossy(&out.stderr).trim()),
+    }
+}
+
+/// Écrit un fichier distant de façon atomique (fichier temporaire puis renommage).
+pub async fn ecrire(session: &Session, chemin: &str, contenu: &str) -> Result<()> {
+    let mut child = session
+        .command("sh")
+        .args(["-c", r#"umask 022 && cat > "$1.delest-tmp" && mv -f "$1.delest-tmp" "$1""#, "sh", chemin])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .await?;
+    let mut stdin = child.stdin().take().context("stdin distant indisponible")?;
+    stdin.write_all(contenu.as_bytes()).await?;
+    stdin.shutdown().await?;
+    drop(stdin);
+    let out = child.wait_with_output().await?;
+    if !out.status.success() {
+        bail!("écriture de {chemin} impossible : {}", String::from_utf8_lossy(&out.stderr).trim());
+    }
+    Ok(())
+}
+
+/// Écrit le fichier seulement s'il diffère ; renvoie `true` s'il a changé.
+pub async fn ecrire_si_different(session: &Session, chemin: &str, contenu: &str) -> Result<bool> {
+    if lire(session, chemin).await?.as_deref() == Some(contenu) {
+        return Ok(false);
+    }
+    ecrire(session, chemin, contenu).await?;
+    Ok(true)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -150,6 +191,11 @@ mod tests {
         let s = connect_with(&addr, b).await.unwrap();
         assert_eq!(run(&s, "id", &["-un"]).await.unwrap(), "delest");
         assert!(run(&s, "false", &[]).await.is_err());
+        let f = "/tmp/delest-test";
+        assert_eq!(lire(&s, f).await.unwrap(), None);
+        assert!(ecrire_si_different(&s, f, "a 'b' $c\n").await.unwrap());
+        assert!(!ecrire_si_different(&s, f, "a 'b' $c\n").await.unwrap());
+        assert_eq!(lire(&s, f).await.unwrap().as_deref(), Some("a 'b' $c\n"));
         s.close().await.unwrap();
     }
 }
