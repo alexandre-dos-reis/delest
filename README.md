@@ -220,7 +220,10 @@ Conseil : gardez le déploiement dans un **dépôt d'infrastructure séparé** d
 
 ## Développement
 
+La version de Rust est fixée dans `mise.toml`. Docker (pour les tests) n'est pas géré par mise.
+
 ```bash
+mise install        # installe la toolchain Rust du projet
 cargo build
 cargo test          # nécessite Docker : lance un sshd Debian via testcontainers
 cargo run -- init <adresse>
