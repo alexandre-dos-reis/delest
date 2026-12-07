@@ -1,2 +1,6 @@
 [tools]
 rust = { version = "1.99.1", components = "rust-analyzer" }
+
+[env]
+# `delest` construit par `cargo build`, disponible dans le PATH du projet uniquement
+_.path = ["{{config_root}}/target/debug"]

@@ -226,7 +226,7 @@ La version de Rust est fixée dans `mise.toml`. Docker (pour les tests) n'est pa
 mise install        # installe la toolchain Rust du projet
 cargo build
 cargo test          # nécessite Docker : lance un sshd Debian via testcontainers
-cargo run -- init <adresse>
+delest init <adresse>   # avec mise activé, le binaire de target/debug est dans le PATH du projet
 ```
 
 Les contributions sont les bienvenues : ouvrez une issue pour discuter avant une grosse modification.
