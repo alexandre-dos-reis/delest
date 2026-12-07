@@ -9,14 +9,15 @@ Un outil léger et rapide, écrit en Rust, pour déployer des conteneurs Podman 
 
 ## Pourquoi delest ?
 
-[Quadlet](https://docs.podman.io/en/latest/markdown/podman-systemd.unit.5.html) transforme de simples fichiers (`.container`, `.network`, `.volume`…) en services systemd gérant des conteneurs Podman. C'est simple, robuste, et ça ne demande aucun démon. Mais il manque l'outillage autour : envoyer les fichiers sur un serveur, les valider, recharger systemd, redémarrer ce qui a changé, vérifier que ça tourne, revenir en arrière si ça échoue.
+[Quadlet](https://docs.podman.io/en/latest/markdown/podman-systemd.unit.5.html) transforme de simples fichiers en services systemd gérant des conteneurs Podman. C'est simple, robuste, et ça ne demande aucun démon. Mais il faut apprendre son format, et l'outillage autour manque : envoyer les fichiers sur un serveur, les valider, recharger systemd, redémarrer ce qui a changé, vérifier que ça tourne, revenir en arrière si ça échoue.
 
-**delest** s'en charge, sans rien installer sur le serveur à part Podman :
+**delest** s'en charge. Vous décrivez vos services dans un fichier YAML au vocabulaire proche de Docker Compose, et delest génère les fichiers Quadlet puis les déploie, sans rien installer sur le serveur à part Podman :
 
 - **Léger** : un binaire Rust unique, pas d'agent ni de démon à maintenir côté serveur.
 - **Rapide** : seuls les fichiers modifiés sont envoyés, seuls les services concernés sont redémarrés.
 - **Sûr** : chaque changement est validé avant d'être appliqué, et annulé automatiquement s'il échoue.
-- **Transparent** : delest ne fait que ce que vous feriez à la main (copier des fichiers, `systemctl`, `journalctl`). Vos fichiers Quadlet restent des fichiers Quadlet, lisibles et versionnables dans Git.
+- **Familier** : une seule description YAML, versionnable dans Git, avec complétion et validation dans l'éditeur grâce à un JSON Schema. Aucune connaissance de Quadlet n'est nécessaire.
+- **Transparent** : sur le serveur, delest ne fait que ce que vous feriez à la main (déposer des fichiers Quadlet, `systemctl`, `journalctl`).
 
 ## Ce que delest ne fait pas
 
@@ -66,68 +67,65 @@ delest status
 delest logs app -f
 ```
 
-## Structure du dépôt
+## Description
 
-```
-deploy/
-├── delest.toml          # hôtes et options
-└── quadlet/
-    ├── app.container
-    ├── app-db.container
-    ├── app-db.volume
-    └── app.network
-```
+Tout se déclare dans un seul fichier, `delest.yaml`, que delest cherche dans le dossier courant :
 
-Les fichiers de `quadlet/` sont des fichiers Quadlet standards. delest ne les réécrit pas : il les envoie tels quels.
+```yaml
+# deploy/delest.yaml
+project: monapp
 
-### Exemple de service
+hosts:
+  prod-1:  { address: deploy@203.0.113.10, mode: rootful }
+  staging: { address: deploy@203.0.113.20, mode: rootless }
 
-```ini
-# quadlet/app.container
-[Unit]
-Description=Mon application
-After=app-db.service
-Requires=app-db.service
+volumes:
+  app-db: {}
 
-[Container]
-Image=ghcr.io/moi/app:1.4.2
-Network=app.network
-PublishPort=127.0.0.1:8000:8000
-
-# delest attend que le conteneur soit sain avant de considérer le déploiement réussi
-Notify=healthy
-HealthCmd=curl -f http://localhost:8000/healthz
-HealthInterval=5s
-HealthRetries=3
-HealthStartPeriod=30s
-
-[Service]
-Restart=on-failure
-TimeoutStartSec=300
-
-[Install]
-WantedBy=multi-user.target
+services:
+  app-db:
+    image: docker.io/library/postgres:17
+    volumes: ["app-db:/var/lib/postgresql/data"]
+    environment:
+      POSTGRES_PASSWORD: ${DB_PASSWORD}   # lu dans l'environnement de delest
+  app:
+    image: ghcr.io/moi/app:1.4.2
+    ports: ["127.0.0.1:8000:8000"]
+    depends_on: [app-db]
+    restart: on-failure
+    # delest attend que le service soit sain avant de considérer le déploiement réussi
+    healthcheck:
+      test: curl -f http://localhost:8000/healthz
+      interval: 5s
+      retries: 3
+      start_period: 30s
 ```
 
-> Définissez toujours un contrôle de santé : sans lui, un conteneur qui démarre mais répond en erreur passerait pour un succès.
+Le vocabulaire s'inspire de Docker Compose, mais delest **n'est pas compatible avec Compose** : seuls les champs ci-dessous sont acceptés, et tout champ inconnu est une erreur.
 
-## Configuration
+| Champ d'un service | Rôle |
+|---|---|
+| `image` | Image à exécuter (déjà publiée) |
+| `command` | Commande qui remplace celle de l'image |
+| `environment` | Variables d'environnement ; `${VAR}` est remplacé par la valeur de la machine qui lance delest |
+| `ports` | Ports publiés (`[ip:]hôte:conteneur`) |
+| `volumes` | Volumes nommés (déclarés sous `volumes:`) ou chemins de l'hôte (`/srv/data:/data`) |
+| `networks` | Réseaux déclarés sous `networks:` ; par défaut, le réseau du projet |
+| `depends_on` | Services à démarrer avant celui-ci |
+| `restart` | `no`, `always` ou `on-failure` |
+| `healthcheck` | `test`, `interval`, `retries`, `start_period` |
 
-```toml
-# delest.toml
-[project]
-name = "monapp"
+Quelques règles :
 
-[[hosts]]
-name    = "prod-1"
-address = "deploy@203.0.113.10"
-mode    = "rootful"          # ou "rootless"
+- Tous les hôtes reçoivent les mêmes services.
+- Ce que delest crée sur un hôte est préfixé par le nom du projet (`monapp-app`), ce qui permet à plusieurs projets de cohabiter. Les services d'un projet partagent un réseau par défaut et s'y joignent par leur nom court (`app-db`).
+- Une variable `${VAR}` absente fait échouer `plan`. delest ne gère pas les secrets : la valeur reste hors de Git, mais elle est écrite en clair sur l'hôte.
 
-[[hosts]]
-name    = "staging"
-address = "deploy@203.0.113.20"
-mode    = "rootless"
-```
+Pour la complétion et la validation dans l'éditeur, delest fournit un JSON Schema, à référencer en tête du fichier (`# yaml-language-server: $schema=…`).
+
+> Définissez un `healthcheck` dès que possible : sans lui, un service qui démarre mais répond en erreur passerait pour un succès. `plan` affiche un avertissement s'il manque.
+
+### Hôtes et SSH
 
 L'authentification SSH passe par votre configuration habituelle (`~/.ssh/config`, agent SSH). Elle doit se faire sans saisie : une clé protégée par une phrase de passe doit être chargée dans l'agent (`ssh-add`).
 
@@ -138,8 +136,8 @@ Une adresse s'écrit `[user@]host[:port]`. Sans utilisateur ni port, ce sont ceu
 | Commande | Rôle |
 |---|---|
 | `delest init <adresse>` | Vérifie la connexion SSH (`[user@]host[:port]`). À venir : vérifie Podman et cgroup v2, crée les dossiers, active `linger` en mode rootless |
-| `delest plan` | Compare les fichiers locaux au serveur et valide le résultat, sans rien changer |
-| `delest apply` | Envoie, valide, recharge systemd, redémarre les services modifiés et attend leur état sain |
+| `delest plan` | Valide la description, génère les fichiers Quadlet et les compare au serveur, sans rien changer |
+| `delest apply` | Génère, envoie, valide, recharge systemd, redémarre les services modifiés et attend leur état sain |
 | `delest status` | État des services systemd et des conteneurs |
 | `delest logs <service> [-f]` | Journaux d'un service (`journalctl -u`) |
 | `delest rollback <service>` | Revient à la version précédente des fichiers |
@@ -150,15 +148,15 @@ Options communes : `--host <nom>` pour cibler un hôte, `--service <nom>` pour u
 
 ## Comment fonctionne `apply`
 
-1. **Comparaison** : delest calcule un hash de chaque fichier local et le compare à celui du serveur.
+1. **Génération** : delest valide `delest.yaml` et en génère les fichiers Quadlet (`.container`, `.network`, `.volume`), puis compare le hash de chacun à celui du serveur.
 2. **Envoi** des seuls fichiers modifiés dans un dossier temporaire sur le serveur.
 3. **Validation** avec le générateur Quadlet en mode essai (`podman-system-generator --dryrun`, restreint au dossier temporaire via `QUADLET_UNIT_DIRS`). En cas d'erreur, **rien n'est modifié** sur le système réel.
 4. **Sauvegarde** de la version précédente, puis remplacement atomique des fichiers.
-5. **`systemctl daemon-reload`**, puis redémarrage des services modifiés dans l'ordre de leurs dépendances (`After=`, `Requires=`).
-6. **Attente** de l'état actif (avec `Notify=healthy`, jusqu'à ce que le contrôle de santé passe).
+5. **`systemctl daemon-reload`**, puis redémarrage des services modifiés dans l'ordre de leurs dépendances (`depends_on`).
+6. **Attente** de l'état actif (avec un `healthcheck`, jusqu'à ce qu'il passe).
 7. **En cas d'échec** : restauration des anciens fichiers, rechargement, redémarrage, et affichage de la fin des journaux du service en échec.
 
-delest ne gère que les fichiers qu'il a lui-même déposés (repérés par un commentaire d'en-tête) : il ne supprime jamais ce que vous avez posé à la main.
+Un service, réseau ou volume retiré de `delest.yaml` est arrêté et son fichier Quadlet supprimé, ce que `plan` annonce. Les **données** d'un volume ne sont jamais effacées. delest ne gère que les fichiers qu'il a lui-même déposés (repérés par un commentaire d'en-tête) : il ne supprime jamais ce que vous avez posé à la main.
 
 ## Mode rootless
 
@@ -197,15 +195,17 @@ Conseil : gardez le déploiement dans un **dépôt d'infrastructure séparé** d
 - Utilisez une **clé SSH dédiée** au déploiement, sur un compte aux droits restreints.
 - delest accepte la clé d'un hôte inconnu à la première connexion (`StrictHostKeyChecking=accept-new`), puis refuse toute clé qui change. Pour vérifier l'empreinte dès le départ, ajoutez-la vous-même à `known_hosts` avant le premier `delest init`.
 - delest n'exécute que des commandes `systemctl`, `journalctl` et de gestion de fichiers dans les dossiers Quadlet : aucun code de votre dépôt n'est exécuté sur le serveur par l'outil lui-même.
-- Les valeurs sensibles (mots de passe, jetons) ne doivent pas figurer dans les fichiers Quadlet versionnés : utilisez les secrets Podman ou un fichier d'environnement géré à part.
+- Les valeurs sensibles (mots de passe, jetons) ne doivent pas figurer dans `delest.yaml` : utilisez l'interpolation `${VAR}` alimentée par les secrets de votre CI. delest ne gère pas encore les secrets Podman : la valeur est écrite en clair dans le fichier Quadlet sur l'hôte.
 
 ## Feuille de route
 
-- [ ] MVP : un hôte, `init`, `plan`, `apply`, `status`, `logs`
+- [ ] MVP : un hôte, `delest.yaml` et son JSON Schema, `init`, `plan`, `apply`, `status`, `logs`
 - [ ] Sauvegarde et `rollback`
 - [ ] Attente de la santé (`Notify=healthy`) et journaux en cas d'échec
 - [ ] Plusieurs hôtes (en parallèle ou un par un)
-- [ ] Mises à jour sans coupure (unités modèles `app@.container`, deux instances, redémarrage séquentiel derrière un reverse proxy)
+- [ ] `replicas` et mises à jour sans coupure (plusieurs conteneurs par service, redémarrage séquentiel derrière un reverse proxy)
+- [ ] Secrets Podman
+- [ ] Pods et images (`.pod`, `.image`)
 - [ ] Sortie lisible par machine (`--output json`)
 - [ ] Mode agent optionnel sur le serveur
 
