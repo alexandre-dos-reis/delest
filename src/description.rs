@@ -1,7 +1,8 @@
 //! Description `delest.yaml` et sa conversion en Unités Quadlet (voir docs/adr/0003).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
+use std::net::Ipv4Addr;
 
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
@@ -23,17 +24,9 @@ pub struct Description {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(dead_code)] // lus par `apply` (à venir)
+#[allow(dead_code)] // lue par `apply` (à venir)
 pub struct Hote {
     pub address: String,
-    pub mode: Mode,
-}
-
-#[derive(Debug, Deserialize, PartialEq)]
-#[serde(rename_all = "lowercase")]
-pub enum Mode {
-    Rootful,
-    Rootless,
 }
 
 /// Réseau ou Volume sans option : `nom: {}` ou `nom:`.
@@ -85,7 +78,7 @@ pub struct Healthcheck {
     pub start_period: Option<String>,
 }
 
-/// Fichier Quadlet généré, à déposer sur un Hôte.
+/// Fichier généré (Unité Quadlet ou sites du Reverse proxy), à déposer sur un Hôte.
 #[derive(Debug, PartialEq)]
 pub struct Unite {
     pub fichier: String,
@@ -94,6 +87,17 @@ pub struct Unite {
 
 const EN_TETE: &str = "# Généré par delest à partir de delest.yaml, ne pas modifier.\n";
 const RESEAU_DEFAUT: &str = "default";
+/// Réseau créé par `init`, partagé entre le Reverse proxy et les Services publiés sous un domaine.
+const RESEAU_PROXY: &str = "delest-reverse-proxy";
+/// Ports de l'Hôte où écoute le Reverse proxy (80 et 443 y sont redirigés).
+const PORTS_PROXY: [u16; 2] = [8080, 8443];
+
+/// Une entrée de `ports` : publiée sous un domaine via le Reverse proxy, ou sur un port de l'Hôte.
+#[derive(Debug, PartialEq)]
+enum Port<'a> {
+    Web { domaine: &'a str, port: u16, https: bool },
+    Hote(&'a str),
+}
 
 impl Description {
     pub fn parse(yaml: &str) -> Result<Self> {
@@ -103,8 +107,14 @@ impl Description {
             nom_valide("hôte", nom)?;
             Adresse::parse(&h.address).with_context(|| format!("hôte « {nom} »"))?;
         }
-        for nom in d.services.keys() {
+        let mut domaines = BTreeSet::new();
+        for (nom, s) in &d.services {
             nom_valide("service", nom)?;
+            for p in &s.ports {
+                if let Port::Web { domaine, .. } = port(p).with_context(|| format!("service « {nom} »"))? {
+                    ensure!(domaines.insert(domaine), "domaine « {domaine} » publié plusieurs fois");
+                }
+            }
         }
         for nom in d.networks.keys() {
             nom_valide("réseau", nom)?;
@@ -150,18 +160,30 @@ impl Description {
                 let val = echapper(&val).replace('\\', "\\\\").replace('"', "\\\"");
                 writeln!(c, "Environment=\"{cle}={val}\"")?;
             }
-            for port in &s.ports {
-                writeln!(c, "PublishPort={}", echapper(port))?;
+            let mut web = false;
+            for p in &s.ports {
+                match port(p)? {
+                    Port::Hote(spec) => writeln!(c, "PublishPort={spec}")?,
+                    Port::Web { .. } => web = true,
+                }
             }
             for v in &s.volumes {
                 let (src, dst) = v.split_once(':').with_context(|| format!("{} : volume « {v} » sans destination", ctx()))?;
                 ensure!(dst.starts_with('/'), "{} : volume « {v} » : la destination doit être un chemin absolu", ctx());
-                if src.starts_with('/') {
-                    writeln!(c, "Volume={}", echapper(v))?;
+                if let Some(rel) = src.strip_prefix("./") {
+                    let ok = !rel.is_empty() && rel.split('/').all(|c| !c.is_empty() && c != "." && c != "..");
+                    ensure!(ok, "{} : volume « {v} » : chemin relatif invalide", ctx());
+                    // %h : dossier personnel de l'Utilisateur delest ; chaque Projet reste dans le sien.
+                    writeln!(c, "Volume=%h/{p}/{}:{}", echapper(rel), echapper(dst))?;
                 } else {
                     ensure!(
+                        !src.starts_with('/'),
+                        "{} : volume « {v} » : chemin absolu refusé, utiliser ./chemin (dossier du projet chez l'utilisateur delest)",
+                        ctx()
+                    );
+                    ensure!(
                         self.volumes.contains_key(src),
-                        "{} : volume « {src} » non déclaré sous `volumes:` (ou utiliser un chemin absolu)",
+                        "{} : volume « {src} » non déclaré sous `volumes:` (ou utiliser ./chemin)",
                         ctx()
                     );
                     writeln!(c, "Volume={p}-{src}.volume:{}", echapper(dst))?;
@@ -171,11 +193,13 @@ impl Description {
             for r in &reseaux {
                 ensure!(r == RESEAU_DEFAUT || self.networks.contains_key(r), "{} : réseau « {r} » non déclaré sous `networks:`", ctx());
                 defaut_utilise |= r == RESEAU_DEFAUT;
-                writeln!(c, "Network={p}-{r}.network")?;
+                // Alias propre au réseau du Projet : le nom court ne fuit pas sur le réseau partagé.
+                writeln!(c, "Network={p}-{r}.network:alias={nom}")?;
             }
-            if !reseaux.is_empty() {
-                writeln!(c, "NetworkAlias={nom}")?;
+            if web {
+                writeln!(c, "Network={RESEAU_PROXY}.network")?;
             }
+            c.push_str("NoNewPrivileges=true\n");
             if let Some(h) = &s.healthcheck {
                 // `apply` attend l'état sain avant de considérer le démarrage réussi.
                 writeln!(c, "Notify=healthy\nHealthCmd={}", echapper(&h.test))?;
@@ -222,6 +246,59 @@ impl Description {
         }
         Ok(unites)
     }
+
+    /// Sites du Reverse proxy pour ce Projet (format Caddyfile), `None` si rien n'est publié sous un domaine.
+    pub fn sites(&self) -> Result<Option<Unite>> {
+        let p = &self.project;
+        let mut contenu = EN_TETE.to_string();
+        for (nom, s) in &self.services {
+            for entree in &s.ports {
+                if let Port::Web { domaine, port, https } = port(entree)? {
+                    let schema = if https { "" } else { "http://" };
+                    write!(contenu, "\n{schema}{domaine} {{\n\treverse_proxy {p}-{nom}:{port}\n}}\n")?;
+                }
+            }
+        }
+        Ok((contenu.len() > EN_TETE.len()).then(|| Unite { fichier: format!("{p}.caddy"), contenu }))
+    }
+}
+
+/// `domaine:port[/http|/https]` (Reverse proxy) ou `[ip:]hôte:conteneur[/tcp|/udp]` (port de l'Hôte).
+fn port(s: &str) -> Result<Port<'_>> {
+    let (corps, proto) = match s.rsplit_once('/') {
+        Some((c, p)) => (c, Some(p)),
+        None => (s, None),
+    };
+    let parts: Vec<&str> = corps.split(':').collect();
+    let num = |x: &str| x.parse::<u16>().ok().filter(|&n| n != 0).with_context(|| format!("port « {s} » : « {x} » n'est pas un port"));
+    if parts[0].contains(|c: char| c.is_ascii_alphabetic()) {
+        let [domaine, port] = parts[..] else { bail!("port « {s} » : écrire domaine:port[/http|/https]") };
+        let ok = domaine.contains('.')
+            && domaine.split('.').all(|l| {
+                !l.is_empty() && !l.starts_with('-') && !l.ends_with('-') && l.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+            });
+        ensure!(ok, "port « {s} » : domaine « {domaine} » invalide (minuscules, chiffres, « - » et « . »)");
+        let https = match proto {
+            None | Some("https") => true,
+            Some("http") => false,
+            Some(x) => bail!("port « {s} » : protocole « {x} » inconnu (http ou https)"),
+        };
+        return Ok(Port::Web { domaine, port: num(port)?, https });
+    }
+    ensure!(matches!(proto, None | Some("tcp") | Some("udp")), "port « {s} » : protocole inconnu (tcp ou udp)");
+    let (ip, hote, conteneur) = match parts[..] {
+        [h, c] => (None, h, c),
+        [i, h, c] => (Some(i), h, c),
+        _ => bail!("port « {s} » : écrire [ip:]hôte:conteneur ou domaine:port"),
+    };
+    if let Some(ip) = ip {
+        ensure!(ip.parse::<Ipv4Addr>().is_ok(), "port « {s} » : IP « {ip} » invalide");
+    }
+    let hote = num(hote)?;
+    num(conteneur)?;
+    ensure!(hote >= 1024, "port « {s} » : les ports de l'hôte sous 1024 sont refusés ; pour le web, publier domaine:port");
+    ensure!(!PORTS_PROXY.contains(&hote), "port « {s} » : le port {hote} de l'hôte est réservé au Reverse proxy");
+    Ok(Port::Hote(s))
 }
 
 /// Nom utilisable dans un nom de fichier, d'unité systemd et d'objet Podman.
@@ -275,14 +352,14 @@ mod tests {
     const EXEMPLE: &str = r#"
 project: monapp
 hosts:
-  prod-1: { address: deploy@203.0.113.10, mode: rootful }
+  prod-1: { address: root@203.0.113.10 }
 volumes:
   app-db: {}
   cache:
 services:
   app-db:
     image: docker.io/library/postgres:17
-    volumes: ["app-db:/var/lib/postgresql/data", "/srv/conf:/etc/conf:ro"]
+    volumes: ["app-db:/var/lib/postgresql/data", "./conf:/etc/conf:ro"]
     environment:
       POSTGRES_PASSWORD: ${DB_PASSWORD}
       PORT: 5432
@@ -290,7 +367,7 @@ services:
   app:
     image: ghcr.io/moi/app:1.4.2
     command: sh -c 'echo $PORT' 
-    ports: ["127.0.0.1:8000:8000"]
+    ports: ["app.example.com:8000", "www.example.com:8000/https", "http.example.com:8001/http", "127.0.0.1:9000:9000/tcp"]
     depends_on: [app-db]
     restart: no
     healthcheck:
@@ -328,9 +405,10 @@ After=monapp-app-db.service
 ContainerName=monapp-app
 Image=ghcr.io/moi/app:1.4.2
 Exec=sh -c 'echo $$PORT'
-PublishPort=127.0.0.1:8000:8000
-Network=monapp-default.network
-NetworkAlias=app
+PublishPort=127.0.0.1:9000:9000/tcp
+Network=monapp-default.network:alias=app
+Network=delest-reverse-proxy.network
+NoNewPrivileges=true
 Notify=healthy
 HealthCmd=curl -f http://localhost:8000/healthz
 HealthInterval=5s
@@ -349,7 +427,9 @@ WantedBy=default.target
         assert!(db.contains("Environment=\"PORT=5432\"\n"), "{db}");
         assert!(db.contains(r#"Environment="NOTE=100%% \"ok\" $$HOME""#), "{db}");
         assert!(db.contains("Volume=monapp-app-db.volume:/var/lib/postgresql/data\n"), "{db}");
-        assert!(db.contains("Volume=/srv/conf:/etc/conf:ro\n"), "{db}");
+        assert!(db.contains("Volume=%h/monapp/conf:/etc/conf:ro\n"), "{db}");
+        assert!(db.contains("Network=monapp-default.network:alias=app-db\nNoNewPrivileges=true\n"), "{db}");
+        assert!(!db.contains("delest-reverse-proxy"), "{db}");
         assert!(!db.contains("[Unit]") && !db.contains("[Service]") && !db.contains("Notify"), "{db}");
         assert_eq!(u[2].contenu, format!("{EN_TETE}\n[Network]\nNetworkName=monapp-default\n"));
         assert_eq!(u[3].contenu, format!("{EN_TETE}\n[Volume]\nVolumeName=monapp-app-db\n"));
@@ -359,7 +439,7 @@ WantedBy=default.target
     fn reseaux_declares() {
         let yaml = "project: p\nhosts: {}\nnetworks: { front: {} }\nservices:\n  a: { image: i, networks: [front] }\n  b: { image: i, networks: [] }\n";
         let u = unites(yaml).unwrap();
-        assert!(u[0].contenu.contains("Network=p-front.network\nNetworkAlias=a\n"));
+        assert!(u[0].contenu.contains("Network=p-front.network:alias=a\n"));
         assert!(!u[1].contenu.contains("Network"));
         // Le réseau par défaut n'est généré que s'il sert.
         assert_eq!(u.iter().map(|u| u.fichier.as_str()).collect::<Vec<_>>(), ["p-a.container", "p-b.container", "p-front.network"]);
@@ -375,7 +455,19 @@ WantedBy=default.target
             ("services: { a: { image: i, depends_on: [b] } }", "depends_on « b »"),
             ("services: { a: { image: i, depends_on: [a] } }", "depends_on « a »"),
             ("services: { a: { image: i, volumes: [\"data:/d\"] } }", "non déclaré"),
-            ("services: { a: { image: i, volumes: [\"./data:/d\"] } }", "non déclaré"),
+            ("services: { a: { image: i, volumes: [\"/srv:/d\"] } }", "chemin absolu refusé"),
+            ("services: { a: { image: i, volumes: [\"./../x:/d\"] } }", "relatif invalide"),
+            ("services: { a: { image: i, volumes: [\"./a//b:/d\"] } }", "relatif invalide"),
+            ("services: { a: { image: i, volumes: [\"./:/d\"] } }", "relatif invalide"),
+            ("services: { a: { image: i, ports: [\"80:80\"] } }", "sous 1024"),
+            ("services: { a: { image: i, ports: [\"8443:443\"] } }", "Reverse proxy"),
+            ("services: { a: { image: i, ports: [\"8000\"] } }", "écrire"),
+            ("services: { a: { image: i, ports: [\"1.2.3:8000:80\"] } }", "IP"),
+            ("services: { a: { image: i, ports: [\"a.fr:80/tcp\"] } }", "protocole"),
+            ("services: { a: { image: i, ports: [\"App.fr:80\"] } }", "domaine"),
+            ("services: { a: { image: i, ports: [\"localhost:80\"] } }", "domaine"),
+            ("services: { a: { image: i, ports: [\"a.fr:80\"] }, b: { image: i, ports: [\"a.fr:81\"] } }", "plusieurs fois"),
+            ("project: p\nhosts: { h: { address: x, mode: rootful } }\n", "unknown field `mode`"),
             ("services: { a: { image: i, volumes: [\"/d\"] } }", "sans destination"),
             ("services: { a: { image: i, networks: [x] } }", "non déclaré"),
             ("services: { a: { image: i, environment: { X: \"${NOPE}\" } } }", "NOPE"),
@@ -388,8 +480,23 @@ WantedBy=default.target
             let err = format!("{:#}", unites(&yaml).unwrap_err());
             assert!(err.contains(attendu), "{yaml}\n→ {err}");
         }
-        let err = format!("{:#}", unites("project: p\nhosts: { h: { address: \"-x\", mode: rootful } }\n").unwrap_err());
+        let err = format!("{:#}", unites("project: p\nhosts: { h: { address: \"-x\" } }\n").unwrap_err());
         assert!(err.contains("hôte « h »"), "{err}");
+    }
+
+    #[test]
+    fn sites() {
+        let site = Description::parse(EXEMPLE).unwrap().sites().unwrap().unwrap();
+        assert_eq!(site.fichier, "monapp.caddy");
+        assert_eq!(
+            site.contenu,
+            format!(
+                "{EN_TETE}\napp.example.com {{\n\treverse_proxy monapp-app:8000\n}}\n\
+                 \nwww.example.com {{\n\treverse_proxy monapp-app:8000\n}}\n\
+                 \nhttp://http.example.com {{\n\treverse_proxy monapp-app:8001\n}}\n"
+            )
+        );
+        assert!(Description::parse("project: p\nhosts: {}\n").unwrap().sites().unwrap().is_none());
     }
 
     #[test]

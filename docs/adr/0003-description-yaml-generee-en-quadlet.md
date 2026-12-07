@@ -12,6 +12,6 @@ Le consommateur décrit ses **Services**, **Réseaux** et **Volumes** dans un se
 
 ## Consequences
 
-Le terme « service » est retenu, plutôt que « conteneur », parce qu'un Service pourra un jour compter plusieurs **Conteneurs** (`replicas`). Il n'y a pas d'échappement : une option de Podman que delest ne modélise pas est inaccessible tant qu'elle n'est pas ajoutée au format. Tous les **Hôtes** reçoivent les mêmes déclarations. Seuls les Services (unités `.container`), les Réseaux et les Volumes sont pris en charge : `.pod` et `.image` pourront venir plus tard, alors que `.build` et `.kube` sont exclus.
+Le terme « service » est retenu, plutôt que « conteneur », parce qu'un Service pourra un jour compter plusieurs **Conteneurs** (`replicas`). Il n'y a pas d'échappement : une option de Podman que delest ne modélise pas est inaccessible tant qu'elle n'est pas ajoutée au format. Tous les **Hôtes** reçoivent les mêmes déclarations : une Description correspond donc à un seul environnement, et staging a sa propre Description, puisque deux Hôtes servant le même domaine se disputeraient son certificat TLS. Seuls les Services (unités `.container`), les Réseaux et les Volumes sont pris en charge : `.pod` et `.image` pourront venir plus tard, alors que `.build` et `.kube` sont exclus.
 
 delest ne gère pas les secrets. Les valeurs sensibles passent par l'interpolation `${VAR}` dans `environment`, lue dans l'environnement de la machine qui lance delest : elles restent hors de Git, mais sont écrites en clair dans les **Unités** sur l'Hôte.

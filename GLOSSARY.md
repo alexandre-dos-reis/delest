@@ -12,16 +12,16 @@ _Avoid_: serveur, machine, cible
 La destination SSH (`[utilisateur@]nom[:port]`) par laquelle delest atteint un **Hôte**, où `nom` est un nom de machine, un alias SSH ou une adresse IPv4.
 _Avoid_: host, URL
 
-**Mode**:
-La manière dont Podman tourne sur un **Hôte** : `rootful` (services système) ou `rootless` (services d'un utilisateur).
+**Utilisateur delest**:
+Le compte Unix non privilégié d'un **Hôte**, créé par delest, sous lequel tournent tous les **Conteneurs** de tous les **Projets**.
+_Avoid_: utilisateur SSH (c'est root), mode rootless
 
 **Connexion**:
 La session SSH ouverte vers un **Hôte** à son **Adresse**, par laquelle passent toutes les commandes distantes.
 _Avoid_: session, lien
 
-
 **Description**:
-Le fichier YAML, écrit par le consommateur, qui déclare un **Projet** : ses **Hôtes**, **Services**, **Réseaux** et **Volumes**.
+Le fichier YAML, écrit par le consommateur, qui déclare un **Projet** dans un seul environnement (production, staging…) : ses **Hôtes**, **Services**, **Réseaux** et **Volumes**.
 _Avoid_: config, configuration, manifeste, compose
 
 **Projet**:
@@ -43,3 +43,7 @@ Un stockage nommé et persistant, déclaré dans la **Description** et monté da
 **Unité**:
 Un fichier Quadlet généré par delest à partir de la **Description** et déposé sur un **Hôte**. C'est un terme interne : le consommateur n'a pas à le connaître.
 _Avoid_: fichier Quadlet (côté consommateur)
+
+**Reverse proxy**:
+Le composant unique d'un **Hôte**, installé par delest, qui reçoit le trafic HTTP et HTTPS (ports 80 et 443) et le transmet aux **Services** de tous les **Projets** selon leur domaine.
+_Avoid_: proxy, Caddy, ingress

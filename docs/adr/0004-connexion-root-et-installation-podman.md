@@ -1,6 +1,6 @@
 # delest se connecte en root et installe lui-même Podman 6.2.1 ou plus récent
 
-La **Connexion** se fait toujours en root, quel que soit le **Mode** : delest devra gérer d'autres éléments de l'**Hôte** que les **Unités** (WireGuard, reverse proxy…), et `delest init` installe Podman, ou le met à jour, avec le gestionnaire de paquets de la distribution (apt ou dnf) jusqu'à la version 6.2.1 au minimum. Une version déjà suffisante n'est pas modifiée. Si la distribution ne fournit pas de version assez récente, `init` échoue sans chercher d'autre source.
+La **Connexion** se fait toujours en root, alors que les **Conteneurs** tournent sans privilèges (ADR 0005) : delest devra gérer d'autres éléments de l'**Hôte** que les **Unités** (WireGuard, reverse proxy…), et `delest init` installe Podman, ou le met à jour, avec le gestionnaire de paquets de la distribution (apt ou dnf) jusqu'à la version 6.2.1 au minimum. Une version déjà suffisante n'est pas modifiée. Si la distribution ne fournit pas de version assez récente, `init` échoue sans chercher d'autre source.
 
 ## Considered Options
 

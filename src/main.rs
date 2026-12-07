@@ -21,7 +21,7 @@ enum Command {
         /// [root@]host[:port] (port 22 ou celui de ~/.ssh/config par défaut)
         adresse: String,
     },
-    /// Génère les fichiers Quadlet de ./delest.yaml dans un dossier local
+    /// Génère les fichiers Quadlet et les sites du reverse proxy de ./delest.yaml dans un dossier local
     Generate {
         /// Dossier de sortie (créé si besoin)
         dossier: PathBuf,
@@ -45,7 +45,7 @@ async fn main() -> Result<()> {
                 eprintln!("attention : le service « {s} » n'a pas de healthcheck");
             }
             std::fs::create_dir_all(&dossier)?;
-            for u in d.unites(|v| std::env::var(v).ok())? {
+            for u in d.unites(|v| std::env::var(v).ok())?.into_iter().chain(d.sites()?) {
                 std::fs::write(dossier.join(&u.fichier), u.contenu)?;
                 println!("{}", u.fichier);
             }

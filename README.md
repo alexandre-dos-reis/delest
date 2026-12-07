@@ -32,7 +32,7 @@ Si vous cherchez un cluster multi-machines, regardez plutôt des outils comme Un
 **Sur le serveur :**
 
 - Linux avec systemd et cgroup v2
-- Un accès SSH **en root** par clé, quel que soit le mode (voir `docs/adr/0004-connexion-root-et-installation-podman.md`)
+- Un accès SSH **en root** par clé (voir `docs/adr/0004-connexion-root-et-installation-podman.md`). Root ne sert qu'à préparer l'hôte : les conteneurs, eux, tournent sans privilèges
 - Une distribution utilisant apt ou dnf et fournissant **Podman 6.2.1 ou plus récent** : `delest init` l'installe ou le met à jour
 
 **Sur votre poste :** un client `ssh` et le binaire `delest`.
@@ -78,8 +78,7 @@ Tout se déclare dans un seul fichier, `delest.yaml`, que delest cherche dans le
 project: monapp
 
 hosts:
-  prod-1:  { address: root@203.0.113.10, mode: rootful }
-  staging: { address: root@203.0.113.20, mode: rootless }
+  prod-1: { address: root@203.0.113.10 }
 
 volumes:
   app-db: {}
@@ -87,12 +86,16 @@ volumes:
 services:
   app-db:
     image: docker.io/library/postgres:17
-    volumes: ["app-db:/var/lib/postgresql/data"]
+    volumes:
+      - app-db:/var/lib/postgresql/data
+      - ./init:/docker-entrypoint-initdb.d:ro   # ~delest/monapp/init sur l'hôte
     environment:
       POSTGRES_PASSWORD: ${DB_PASSWORD}   # lu dans l'environnement de delest
   app:
     image: ghcr.io/moi/app:1.4.2
-    ports: ["127.0.0.1:8000:8000"]
+    ports:
+      - app.example.com:8000          # HTTPS via le reverse proxy, certificat automatique
+      - www.example.com:8000
     depends_on: [app-db]
     restart: on-failure
     # delest attend que le service soit sain avant de considérer le déploiement réussi
@@ -110,8 +113,8 @@ Le vocabulaire s'inspire de Docker Compose, mais delest **n'est pas compatible a
 | `image` | Image à exécuter (déjà publiée) |
 | `command` | Commande qui remplace celle de l'image |
 | `environment` | Variables d'environnement ; `${VAR}` est remplacé par la valeur de la machine qui lance delest |
-| `ports` | Ports publiés (`[ip:]hôte:conteneur`) |
-| `volumes` | Volumes nommés (déclarés sous `volumes:`) ou chemins de l'hôte (`/srv/data:/data`) |
+| `ports` | `domaine:port[/https\|/http]` : publié via le reverse proxy (HTTPS par défaut). `[ip:]hôte:conteneur[/tcp\|/udp]` : port de l'hôte, 1024 ou plus, hors 8080 et 8443 |
+| `volumes` | Volumes nommés (déclarés sous `volumes:`) ou dossiers relatifs (`./data:/data`, soit `~delest/<projet>/data` sur l'hôte) ; chemins absolus et `..` refusés |
 | `networks` | Réseaux déclarés sous `networks:` ; par défaut, le réseau du projet |
 | `depends_on` | Services à démarrer avant celui-ci |
 | `restart` | `no`, `always` ou `on-failure` |
@@ -119,7 +122,8 @@ Le vocabulaire s'inspire de Docker Compose, mais delest **n'est pas compatible a
 
 Quelques règles :
 
-- Tous les hôtes reçoivent les mêmes services.
+- Tous les hôtes reçoivent les mêmes services : une description correspond à **un seul environnement**. Staging a sa propre description, car deux hôtes servant le même domaine se disputeraient son certificat.
+- Un domaine ne peut être publié qu'une fois, sur un seul port d'un seul service, mais plusieurs domaines peuvent viser le même port.
 - Ce que delest crée sur un hôte est préfixé par le nom du projet (`monapp-app`), ce qui permet à plusieurs projets de cohabiter. Les services d'un projet partagent un réseau par défaut et s'y joignent par leur nom court (`app-db`).
 - Une variable `${VAR}` absente fait échouer la génération (`$$` donne un `$` littéral). delest ne gère pas les secrets : la valeur reste hors de Git, mais elle est écrite en clair sur l'hôte.
 
@@ -137,8 +141,8 @@ Une adresse s'écrit `[root@]host[:port]`. Sans utilisateur ni port, ce sont ceu
 
 | Commande | Rôle |
 |---|---|
-| `delest init <adresse>` | Se connecte en root (`[root@]host[:port]`) et installe Podman, ou le met à jour s'il est plus ancien que 6.2.1. À venir : vérifie cgroup v2, crée les dossiers, active `linger` en mode rootless |
-| `delest generate <dossier>` | Génère les fichiers Quadlet de `./delest.yaml` dans un dossier local, sans connexion, pour les relire |
+| `delest init <adresse>` | Se connecte en root (`[root@]host[:port]`) et installe Podman, ou le met à jour s'il est plus ancien que 6.2.1. À venir : crée l'utilisateur `delest` et active son `linger`, installe le reverse proxy et sa redirection nftables, vérifie cgroup v2 |
+| `delest generate <dossier>` | Génère les fichiers Quadlet et les sites du reverse proxy (`<projet>.caddy`) de `./delest.yaml` dans un dossier local, sans connexion, pour les relire |
 | `delest plan` | Valide la description, génère les fichiers Quadlet et les compare au serveur, sans rien changer |
 | `delest apply` | Génère, envoie, valide, recharge systemd, redémarre les services modifiés et attend leur état sain |
 | `delest status` | État des services systemd et des conteneurs |
@@ -155,17 +159,30 @@ Options communes : `--host <nom>` pour cibler un hôte, `--service <nom>` pour u
 2. **Envoi** des seuls fichiers modifiés dans un dossier temporaire sur le serveur.
 3. **Validation** avec le générateur Quadlet en mode essai (`podman-system-generator --dryrun`, restreint au dossier temporaire via `QUADLET_UNIT_DIRS`). En cas d'erreur, **rien n'est modifié** sur le système réel.
 4. **Sauvegarde** de la version précédente, puis remplacement atomique des fichiers.
-5. **`systemctl daemon-reload`**, puis redémarrage des services modifiés dans l'ordre de leurs dépendances (`depends_on`).
+5. **`systemctl --user daemon-reload`** pour l'utilisateur `delest`, redémarrage des services modifiés dans l'ordre de leurs dépendances (`depends_on`), puis rechargement du reverse proxy sans coupure si les sites du projet ont changé.
 6. **Attente** de l'état actif (avec un `healthcheck`, jusqu'à ce qu'il passe).
 7. **En cas d'échec** : restauration des anciens fichiers, rechargement, redémarrage, et affichage de la fin des journaux du service en échec.
 
 Un service, réseau ou volume retiré de `delest.yaml` est arrêté et son fichier Quadlet supprimé, ce que `plan` annonce. Les **données** d'un volume ne sont jamais effacées. delest ne gère que les fichiers qu'il a lui-même déposés (repérés par un commentaire d'en-tête) : il ne supprime jamais ce que vous avez posé à la main.
 
-## Mode rootless
+## Exécution sans privilèges
 
-> **À préciser.** La connexion se faisant toujours en root, l'utilisateur qui exécute les services en mode rootless reste à désigner dans la description.
+delest se connecte en root, mais **aucun conteneur ne tourne en root** (voir `docs/adr/0005-services-rootless-utilisateur-delest.md`) :
 
-Pour que les services d'un utilisateur tournent sans session ouverte, delest active `loginctl enable-linger` lors de `init`. Les commandes `systemctl --user` sont exécutées depuis root via la forme `--machine <utilisateur>@ --user`, qui fonctionne sans session de connexion.
+- Tous les services de tous les projets tournent en rootless sous un seul utilisateur non privilégié, `delest`, créé par `delest init`. Son `linger` est activé pour que ses services tournent sans session ouverte.
+- Les fichiers Quadlet sont déposés par root dans `/etc/containers/systemd/users/<uid>/` : l'utilisateur `delest` ne peut pas les modifier, donc un conteneur compromis ne peut pas s'y installer durablement.
+- Chaque service reçoit `NoNewPrivileges` : aucun processus du conteneur ne peut gagner de privilèges, même par un binaire setuid.
+- Les dossiers montés restent dans `~delest/<projet>/`. Les ports de l'hôte sous 1024 sont refusés.
+- Les projets d'un même hôte ne sont pas isolés entre eux : ils partagent l'utilisateur `delest`.
+
+## Reverse proxy
+
+Chaque hôte a un reverse proxy, Caddy, installé par `delest init` dans une version fixée par delest (voir `docs/adr/0006-reverse-proxy-integre-rootless.md`). Comme dans Uncloud, on ne le déclare pas : il suffit de publier un port sous un domaine (`app.example.com:8000`).
+
+- Caddy tourne lui aussi en rootless, sous l'utilisateur `delest`, sur les ports 8080 et 8443. Une règle nftables posée par root y redirige 80 et 443.
+- Il joint les services par leur nom sur un réseau partagé, `delest-reverse-proxy`, sans publier leur port sur l'hôte. Seuls les services publiés sous un domaine rejoignent ce réseau.
+- Chaque projet dépose son propre fichier de sites. `apply` refuse un domaine déjà pris par un autre projet.
+- Les certificats sont obtenus automatiquement et gardés dans un volume dédié.
 
 ## Intégration continue
 
@@ -199,19 +216,22 @@ Conseil : gardez le déploiement dans un **dépôt d'infrastructure séparé** d
 
 - delest se connecte en **root** : utilisez une **clé SSH dédiée** au déploiement et protégez-la en conséquence (secret de CI, agent SSH).
 - delest accepte la clé d'un hôte inconnu à la première connexion (`StrictHostKeyChecking=accept-new`), puis refuse toute clé qui change. Pour vérifier l'empreinte dès le départ, ajoutez-la vous-même à `known_hosts` avant le premier `delest init`.
-- delest n'exécute que le gestionnaire de paquets (apt ou dnf, pour Podman, lors de `init`), `systemctl`, `journalctl` et des commandes de gestion de fichiers dans les dossiers Quadlet : aucun code de votre dépôt n'est exécuté sur le serveur par l'outil lui-même.
+- delest n'exécute que le gestionnaire de paquets (apt ou dnf, pour Podman, lors de `init`), `nft` (redirection de 80 et 443), `systemctl`, `journalctl` et des commandes de gestion de fichiers dans les dossiers Quadlet : aucun code de votre dépôt n'est exécuté sur le serveur par l'outil lui-même.
 - Les valeurs sensibles (mots de passe, jetons) ne doivent pas figurer dans `delest.yaml` : utilisez l'interpolation `${VAR}` alimentée par les secrets de votre CI. delest ne gère pas encore les secrets Podman : la valeur est écrite en clair dans le fichier Quadlet sur l'hôte.
 
 ## Feuille de route
 
 - [x] `init` : connexion root, installation ou mise à jour de Podman 6.2.1
-- [x] Génération des fichiers Quadlet depuis `delest.yaml` (`generate`)
+- [x] Génération des fichiers Quadlet et des sites du reverse proxy depuis `delest.yaml` (`generate`)
+- [ ] `init` : utilisateur `delest`, reverse proxy Caddy et redirection nftables
 - [ ] MVP : un hôte, JSON Schema, `plan`, `apply`, `status`, `logs`
 - [ ] Sauvegarde et `rollback`
 - [ ] Attente de la santé (`healthcheck`) et journaux en cas d'échec
-- [ ] Plusieurs hôtes (en parallèle ou un par un)
+- [ ] Plusieurs hôtes pour un même environnement (en parallèle ou un par un ; certificats partagés à prévoir)
 - [ ] `replicas` et mises à jour sans coupure (plusieurs conteneurs par service, redémarrage séquentiel derrière un reverse proxy)
 - [ ] Secrets Podman
+- [ ] Isolation entre projets (un utilisateur par projet)
+- [ ] Durcissement par service (`cap_drop`, `read_only`)
 - [ ] Pods et images (`.pod`, `.image`)
 - [ ] Sortie lisible par machine (`--output json`)
 - [ ] Mode agent optionnel sur le serveur
