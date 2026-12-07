@@ -3,7 +3,7 @@
 **Délestez vos déploiements.**
 Un outil léger et rapide, écrit en Rust, pour déployer des conteneurs Podman avec Quadlet et systemd.
 
-> **Statut : pré-alpha.** Ce README décrit la conception cible. Toutes les commandes ne sont pas encore implémentées.
+> **Statut : pré-alpha.** Ce README décrit la conception cible. Seules `delest init` et `delest generate` sont implémentées ; `plan`, `apply`, `status`, `logs` et `rollback` sont à venir.
 
 ---
 
@@ -11,7 +11,7 @@ Un outil léger et rapide, écrit en Rust, pour déployer des conteneurs Podman 
 
 [Quadlet](https://docs.podman.io/en/latest/markdown/podman-systemd.unit.5.html) transforme de simples fichiers en services systemd gérant des conteneurs Podman. C'est simple, robuste, et ça ne demande aucun démon. Mais il faut apprendre son format, et l'outillage autour manque : envoyer les fichiers sur un serveur, les valider, recharger systemd, redémarrer ce qui a changé, vérifier que ça tourne, revenir en arrière si ça échoue.
 
-**delest** s'en charge. Vous décrivez vos services dans un fichier YAML au vocabulaire proche de Docker Compose, et delest génère les fichiers Quadlet puis les déploie, sans rien installer sur le serveur à part Podman :
+**delest** s'en charge. Vous décrivez vos services dans un fichier YAML au vocabulaire proche de Docker Compose, et delest génère les fichiers Quadlet puis les déploie, sans rien installer sur le serveur à part Podman, qu'il installe lui-même :
 
 - **Léger** : un binaire Rust unique, pas d'agent ni de démon à maintenir côté serveur.
 - **Rapide** : seuls les fichiers modifiés sont envoyés, seuls les services concernés sont redémarrés.
@@ -32,9 +32,8 @@ Si vous cherchez un cluster multi-machines, regardez plutôt des outils comme Un
 **Sur le serveur :**
 
 - Linux avec systemd et cgroup v2
-- Un accès SSH **en root**, quel que soit le mode (voir `docs/adr/0004-connexion-root-et-installation-podman.md`)
+- Un accès SSH **en root** par clé, quel que soit le mode (voir `docs/adr/0004-connexion-root-et-installation-podman.md`)
 - Une distribution utilisant apt ou dnf et fournissant **Podman 6.2.1 ou plus récent** : `delest init` l'installe ou le met à jour
-- Un accès SSH (clé recommandée)
 
 **Sur votre poste :** un client `ssh` et le binaire `delest`.
 
@@ -56,13 +55,16 @@ cargo install --path .
 # 1. Préparer l'hôte : installe ou met à jour Podman (6.2.1 minimum)
 delest init root@203.0.113.10
 
-# 2. Voir ce qui changerait, sans rien modifier
+# 2. Relire les fichiers Quadlet générés depuis ./delest.yaml
+delest generate out/
+
+# 3. Voir ce qui changerait sur l'hôte, sans rien modifier (à venir)
 delest plan
 
-# 3. Appliquer
+# 4. Appliquer (à venir)
 delest apply
 
-# 4. Vérifier
+# 5. Vérifier (à venir)
 delest status
 delest logs app -f
 ```
@@ -119,17 +121,17 @@ Quelques règles :
 
 - Tous les hôtes reçoivent les mêmes services.
 - Ce que delest crée sur un hôte est préfixé par le nom du projet (`monapp-app`), ce qui permet à plusieurs projets de cohabiter. Les services d'un projet partagent un réseau par défaut et s'y joignent par leur nom court (`app-db`).
-- Une variable `${VAR}` absente fait échouer `plan`. delest ne gère pas les secrets : la valeur reste hors de Git, mais elle est écrite en clair sur l'hôte.
+- Une variable `${VAR}` absente fait échouer la génération (`$$` donne un `$` littéral). delest ne gère pas les secrets : la valeur reste hors de Git, mais elle est écrite en clair sur l'hôte.
 
-Pour la complétion et la validation dans l'éditeur, delest fournit un JSON Schema, à référencer en tête du fichier (`# yaml-language-server: $schema=…`).
+Pour la complétion et la validation dans l'éditeur, delest fournira un JSON Schema, à référencer en tête du fichier (`# yaml-language-server: $schema=…`). En attendant, `delest generate` valide le fichier et signale chaque erreur avec le service concerné.
 
-> Définissez un `healthcheck` dès que possible : sans lui, un service qui démarre mais répond en erreur passerait pour un succès. `plan` affiche un avertissement s'il manque.
+> Définissez un `healthcheck` dès que possible : sans lui, un service qui démarre mais répond en erreur passerait pour un succès. `generate` (et à terme `plan`) affiche un avertissement s'il manque.
 
 ### Hôtes et SSH
 
 L'authentification SSH passe par votre configuration habituelle (`~/.ssh/config`, agent SSH). Elle doit se faire sans saisie : une clé protégée par une phrase de passe doit être chargée dans l'agent (`ssh-add`).
 
-Une adresse s'écrit `[user@]host[:port]`. Sans utilisateur ni port, ce sont ceux de `~/.ssh/config` qui s'appliquent (port 22 par défaut). Les alias de `~/.ssh/config` fonctionnent. IPv6 n'est pas encore pris en charge.
+Une adresse s'écrit `[root@]host[:port]`. Sans utilisateur ni port, ce sont ceux de `~/.ssh/config` qui s'appliquent (port 22 par défaut) ; delest vérifie sur l'hôte que la connexion est bien en root. Les alias de `~/.ssh/config` fonctionnent. IPv6 n'est pas encore pris en charge.
 
 ## Commandes
 
@@ -161,7 +163,9 @@ Un service, réseau ou volume retiré de `delest.yaml` est arrêté et son fichi
 
 ## Mode rootless
 
-Pour que les services d'un utilisateur tournent sans session ouverte, delest active `loginctl enable-linger` lors de `init`. Les commandes `systemctl --user` sont exécutées via la forme `--machine <utilisateur>@ --user`, qui fonctionne sans session de connexion.
+> **À préciser.** La connexion se faisant toujours en root, l'utilisateur qui exécute les services en mode rootless reste à désigner dans la description.
+
+Pour que les services d'un utilisateur tournent sans session ouverte, delest active `loginctl enable-linger` lors de `init`. Les commandes `systemctl --user` sont exécutées depuis root via la forme `--machine <utilisateur>@ --user`, qui fonctionne sans session de connexion.
 
 ## Intégration continue
 
@@ -195,14 +199,16 @@ Conseil : gardez le déploiement dans un **dépôt d'infrastructure séparé** d
 
 - delest se connecte en **root** : utilisez une **clé SSH dédiée** au déploiement et protégez-la en conséquence (secret de CI, agent SSH).
 - delest accepte la clé d'un hôte inconnu à la première connexion (`StrictHostKeyChecking=accept-new`), puis refuse toute clé qui change. Pour vérifier l'empreinte dès le départ, ajoutez-la vous-même à `known_hosts` avant le premier `delest init`.
-- delest n'exécute que des commandes `systemctl`, `journalctl` et de gestion de fichiers dans les dossiers Quadlet : aucun code de votre dépôt n'est exécuté sur le serveur par l'outil lui-même.
+- delest n'exécute que le gestionnaire de paquets (apt ou dnf, pour Podman, lors de `init`), `systemctl`, `journalctl` et des commandes de gestion de fichiers dans les dossiers Quadlet : aucun code de votre dépôt n'est exécuté sur le serveur par l'outil lui-même.
 - Les valeurs sensibles (mots de passe, jetons) ne doivent pas figurer dans `delest.yaml` : utilisez l'interpolation `${VAR}` alimentée par les secrets de votre CI. delest ne gère pas encore les secrets Podman : la valeur est écrite en clair dans le fichier Quadlet sur l'hôte.
 
 ## Feuille de route
 
-- [ ] MVP : un hôte, `delest.yaml` et son JSON Schema, `init`, `plan`, `apply`, `status`, `logs`
+- [x] `init` : connexion root, installation ou mise à jour de Podman 6.2.1
+- [x] Génération des fichiers Quadlet depuis `delest.yaml` (`generate`)
+- [ ] MVP : un hôte, JSON Schema, `plan`, `apply`, `status`, `logs`
 - [ ] Sauvegarde et `rollback`
-- [ ] Attente de la santé (`Notify=healthy`) et journaux en cas d'échec
+- [ ] Attente de la santé (`healthcheck`) et journaux en cas d'échec
 - [ ] Plusieurs hôtes (en parallèle ou un par un)
 - [ ] `replicas` et mises à jour sans coupure (plusieurs conteneurs par service, redémarrage séquentiel derrière un reverse proxy)
 - [ ] Secrets Podman
@@ -227,6 +233,7 @@ La version de Rust est fixée dans `mise.toml`. Docker (pour les tests) n'est pa
 mise install        # installe la toolchain Rust du projet
 cargo build
 cargo test          # nécessite Docker : lance un sshd Debian via testcontainers
+cargo test -- --ignored installation_reelle   # installe Podman sur un Fedora (lent, réseau)
 delest init <adresse>   # avec mise activé, le binaire de target/debug est dans le PATH du projet
 ```
 
