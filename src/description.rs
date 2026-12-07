@@ -500,6 +500,13 @@ WantedBy=default.target
     }
 
     #[test]
+    fn exemples_valides() {
+        let d = Description::parse(include_str!("../exemples/simple/delest.yaml")).unwrap();
+        d.unites(|_| Some("x".into())).unwrap();
+        assert!(d.sites().unwrap().is_some());
+    }
+
+    #[test]
     fn interpolation() {
         assert_eq!(interpoler("a${DB_PASSWORD}b$c$$d", env).unwrap(), "as3cr€tb$c$d");
         assert!(interpoler("${A-B}", env).is_err());
