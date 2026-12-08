@@ -1,78 +1,78 @@
-# GitOps : pistes à l'étude
+# GitOps: options under study
 
-> **Statut : réflexion, aucune décision prise.** Notes issues d'une discussion du 2026-12-07. Quand une direction sera choisie, l'écrire dans un ADR (`docs/adr/`).
+> **Status: exploration, no decision made.** Notes from a discussion on 2026-12-07. Once a direction is chosen, write it down in an ADR (`docs/adr/`).
 
-delest est déjà proche du modèle GitOps : la **Description** (`delest.yaml`) est déclarative et versionnée, `plan` compare l'état voulu à celui de l'**Hôte**, et `apply` est idempotent avec retour arrière. La question est de savoir qui déclenche `apply`, et d'où.
+delest is already close to the GitOps model: the **Description** (`delest.yaml`) is declarative and versioned, `plan` compares the desired state with the **Host**'s, and `apply` is idempotent with rollback. The question is who triggers `apply`, and from where.
 
-## Piste 1 : push depuis la CI (recommandée pour commencer)
+## Option 1: push from CI (recommended to start)
 
-Le dépôt d'infrastructure est la source de vérité, et la CI pilote les Hôtes par SSH :
+The infrastructure repository is the source of truth, and CI drives the Hosts over SSH:
 
-| Moment | Action |
+| When | Action |
 |---|---|
-| Pull request | `delest plan`, résultat posté en commentaire : la revue porte sur le vrai diff de l'Hôte |
-| Merge sur `main` | `delest apply` |
-| Tâche planifiée (par exemple toutes les heures) | `delest plan` échoue s'il y a un écart : **détection de dérive** |
-| Retour arrière | `git revert`, puis le pipeline réapplique |
+| Pull request | `delest plan`, result posted as a comment: the review covers the Host's actual diff |
+| Merge to `main` | `delest apply` |
+| Scheduled job (hourly, for example) | `delest plan` fails if there is a difference: **drift detection** |
+| Rollback | `git revert`, then the pipeline reapplies |
 
-**À ajouter dans delest :**
-- `plan --exit-code` : 0 s'il n'y a rien à faire, 2 en cas d'écart, 1 en cas d'erreur (comme Terraform), pour la détection de dérive ;
-- un verrou sur l'Hôte (`flock` sur `/run/delest.lock`) pendant `apply`. Aujourd'hui, rien n'empêche deux pipelines simultanés de se marcher dessus.
+**To add to delest:**
+- `plan --exit-code`: 0 if there is nothing to do, 2 on a difference, 1 on error (like Terraform), for drift detection;
+- a lock on the Host (`flock` on `/run/delest.lock`) during `apply`. Today, nothing prevents two concurrent pipelines from stepping on each other.
 
-**Secrets :** les `${VAR}` viennent des secrets de la CI, comme aujourd'hui.
+**Secrets:** `${VAR}` values come from CI secrets, as today.
 
-**Point faible :** la CI détient une clé SSH **root** pour tous les Hôtes. Il faut au minimum un environnement protégé (approbation, limité à `main`) et une clé distincte par environnement.
+**Weak spot:** CI holds a **root** SSH key for every Host. At minimum it needs a protected environment (approval, restricted to `main`) and a separate key per environment.
 
-Effort estimé : environ une demi-journée.
+Estimated effort: about half a day.
 
-## Piste 2 : pull depuis l'Hôte (vrai GitOps)
+## Option 2: pull from the Host (true GitOps)
 
-Chaque Hôte se réconcilie seul. Un timer systemd lance périodiquement une synchronisation : `git fetch` avec une deploy key en lecture seule, puis application locale.
+Each Host reconciles itself. A systemd timer periodically runs a sync: `git fetch` with a read-only deploy key, then a local apply.
 
-**Pour :**
-- aucun accès root entrant, la CI n'a plus de clé SSH ;
-- la dérive est **corrigée**, pas seulement détectée ;
-- un Hôte isolé rattrape son retard à son retour ;
-- les Hôtes derrière un NAT ou injoignables depuis la CI deviennent possibles.
+**Pros:**
+- no inbound root access, CI no longer holds an SSH key;
+- drift is **corrected**, not just detected;
+- an isolated Host catches up when it comes back;
+- Hosts behind NAT or unreachable from CI become possible.
 
-**Contre :**
-- les secrets doivent vivre sur l'Hôte (fichier lisible par root seul, ou un coffre) ;
-- il faut installer quelque chose sur l'Hôte. Ce n'est pas un démon, juste un timer, mais ça écorne le « rien à installer » du README. C'est la forme la plus simple du « mode agent optionnel » de la feuille de route.
+**Cons:**
+- secrets must live on the Host (a file readable by root only, or a vault);
+- something has to be installed on the Host. Not a daemon, just a timer, but it dents the README's "nothing to install". It is the simplest form of the roadmap's "optional agent mode".
 
-Deux façons de la réaliser :
+Two ways to build it:
 
-### 2a. `delest sync`, écrit dans delest
+### 2a. `delest sync`, written into delest
 
-delest saurait exécuter ses commandes **localement** et plus seulement par SSH. Il faudrait une petite abstraction « exécuteur », SSH ou local, puisque tout passe aujourd'hui par une session `openssh`. On garde toutes les garanties d'`apply` : validation, retour arrière, refus des domaines déjà pris.
+delest would be able to run its commands **locally** and not only over SSH. That needs a small "executor" abstraction, SSH or local, since everything currently goes through an `openssh` session. All of `apply`'s guarantees are kept: validation, rollback, rejection of domains already taken.
 
-### 2b. Materia, alimenté par `delest generate`
+### 2b. Materia, fed by `delest generate`
 
-[Materia](https://awesome.ecosyste.ms/projects/github.com%2Fstryan%2Fmateria) est un outil GitOps existant pour les Quadlets Podman (Go, GPL-3.0). Il tourne sur l'Hôte, interroge un dépôt Git, installe les composants (fichiers Quadlet et fichiers de données), gère variables et secrets (age), redémarre ce qui change et supprime ce qui n'est plus attribué. Un `MANIFEST.toml` répartit les composants entre les Hôtes. Il existe un [exemple réel](https://codeberg.org/clesecq/gitops) d'une vingtaine de services sur Fedora CoreOS.
+[Materia](https://awesome.ecosyste.ms/projects/github.com%2Fstryan%2Fmateria) is an existing GitOps tool for Podman Quadlets (Go, GPL-3.0). It runs on the Host, polls a Git repository, installs components (Quadlet files and data files), handles variables and secrets (age), restarts what changes and removes what is no longer assigned. A `MANIFEST.toml` distributes components across Hosts. There is a [real-world example](https://codeberg.org/clesecq/gitops) of about twenty services on Fedora CoreOS.
 
-Materia attend des **fichiers Quadlet écrits à la main**, ce que l'ADR 0003 écarte. Il ne remplace donc pas delest, mais pourrait **consommer ce qu'il génère**, sur le modèle Helm + Argo CD :
+Materia expects **hand-written Quadlet files**, which ADR 0003 rules out. So it does not replace delest, but it could **consume what delest generates**, on the Helm + Argo CD model:
 
 ```
-delest.yaml ──(CI : delest generate)──▶ dépôt « rendu » (Quadlet + .caddy) ──(pull)──▶ Materia sur l'Hôte
+delest.yaml ──(CI: delest generate)──▶ "rendered" repository (Quadlet + .caddy) ──(pull)──▶ Materia on the Host
 ```
 
-**Ce qu'on gagnerait :** du pull sans écrire d'agent, et une gestion des secrets sur l'Hôte (age), qui manque à delest.
+**What we would gain:** pull without writing an agent, and secret management on the Host (age), which delest lacks.
 
-**À vérifier avant de choisir** (hypothèses, ni la documentation ni le code de Materia n'ont été lus) :
-- Materia offre-t-il l'équivalent des garanties d'`apply` : validation préalable, retour arrière avec journaux, refus d'un domaine déjà pris par un autre **Projet** ?
-- En rootless, Materia utilise par défaut les dossiers XDG (`~/.config/containers/systemd`). L'ADR 0005 impose `/etc/containers/systemd/users/<uid>/`, pour que l'**Utilisateur delest** ne puisse pas modifier ses propres **Unités**. Est-ce configurable ?
-- `delest init` reste nécessaire (Utilisateur delest, nftables, **Reverse proxy**). Comment s'articule-t-il avec Materia ?
-- Les sites `.caddy` peuvent passer en fichiers de données, mais comment déclencher le rechargement du Reverse proxy ?
+**To check before choosing** (assumptions, neither Materia's documentation nor its code has been read):
+- Does Materia offer the equivalent of `apply`'s guarantees: prior validation, rollback with logs, rejection of a domain already taken by another **Project**?
+- Rootless, Materia defaults to XDG directories (`~/.config/containers/systemd`). ADR 0005 requires `/etc/containers/systemd/users/<uid>/`, so that the **delest user** cannot modify its own **Units**. Is that configurable?
+- `delest init` is still needed (delest user, nftables, **Reverse proxy**). How does it fit with Materia?
+- The `.caddy` sites can become data files, but how is the Reverse proxy reload triggered?
 
-Effort estimé pour un essai : environ une demi-journée.
+Estimated effort for a trial: about half a day.
 
-## Outils écartés ou non étudiés
+## Tools ruled out or not studied
 
-- **[doco-cd](https://github.com/kimdre/doco-cd)** : écarté. C'est du GitOps pour Docker Compose et Swarm, avec Docker comme prérequis. Aucune prise en charge connue de Podman, ni de Quadlet ou systemd.
-- **[quadit](https://docs.rs/crate/quadit/latest)** : outil GitOps pour Quadlet en Rust, orienté rootless. Non étudié. Il a sans doute la même limite que Materia (fichiers Quadlet écrits à la main).
+- **[doco-cd](https://github.com/kimdre/doco-cd)**: ruled out. It is GitOps for Docker Compose and Swarm, with Docker as a prerequisite. No known support for Podman, Quadlet or systemd.
+- **[quadit](https://docs.rs/crate/quadit/latest)**: GitOps tool for Quadlet in Rust, rootless-oriented. Not studied. It probably has the same limit as Materia (hand-written Quadlet files).
 
-## Recommandation provisoire
+## Tentative recommendation
 
-1. **Maintenant :** piste 1, avec `plan --exit-code` et le verrou sur l'Hôte. C'est simple, on garde toutes les garanties d'`apply`, et ça couvre l'essentiel : revue du diff, source de vérité dans Git, retour arrière par `git revert`, détection de dérive.
-2. **Si le pull devient nécessaire** (plus de clé root dans la CI, Hôtes injoignables, correction automatique de la dérive) : faire d'abord l'essai de la piste 2b (Materia + `delest generate`). Si les points à vérifier se règlent, on évite d'écrire un agent. Sinon, piste 2a.
+1. **Now:** option 1, with `plan --exit-code` and the Host lock. It is simple, keeps all of `apply`'s guarantees, and covers the essentials: diff review, source of truth in Git, rollback through `git revert`, drift detection.
+2. **If pull becomes necessary** (no more root key in CI, unreachable Hosts, automatic drift correction): first trial option 2b (Materia + `delest generate`). If the open questions are resolved, we avoid writing an agent. Otherwise, option 2a.
 
-**Dans tous les cas :** épingler les tags d'images (`app:1.4.2`, jamais `latest`) et laisser Renovate ou Dependabot ouvrir les PR de mise à jour. Sinon, Git n'est plus vraiment la source de vérité.
+**In every case:** pin image tags (`app:1.4.2`, never `latest`) and let Renovate or Dependabot open the update PRs. Otherwise Git is no longer really the source of truth.

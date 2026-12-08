@@ -1,81 +1,81 @@
 # delest
 
-**Délestez vos déploiements.**
-Un outil léger et rapide, écrit en Rust, pour déployer des conteneurs Podman avec Quadlet et systemd.
+**Offload your deployments.**
+A light and fast tool, written in Rust, to deploy Podman containers with Quadlet and systemd.
 
-> **Statut : pré-alpha.** Ce README décrit la conception cible. `init`, `generate`, `plan` et `apply` sont implémentées ; `status`, `logs`, `rollback` et les options communes sont à venir.
+> **Status: pre-alpha.** This README describes the target design. `init`, `generate`, `plan` and `apply` are implemented; `status`, `logs`, `rollback` and the common options are coming.
 
 ---
 
-## Pourquoi delest ?
+## Why delest?
 
-[Quadlet](https://docs.podman.io/en/latest/markdown/podman-systemd.unit.5.html) transforme de simples fichiers en services systemd gérant des conteneurs Podman. C'est simple, robuste, et ça ne demande aucun démon. Mais il faut apprendre son format, et l'outillage autour manque : envoyer les fichiers sur un serveur, les valider, recharger systemd, redémarrer ce qui a changé, vérifier que ça tourne, revenir en arrière si ça échoue.
+[Quadlet](https://docs.podman.io/en/latest/markdown/podman-systemd.unit.5.html) turns plain files into systemd services that manage Podman containers. It is simple, robust, and needs no daemon. But you have to learn its format, and the tooling around it is missing: sending the files to a server, validating them, reloading systemd, restarting what changed, checking that it runs, rolling back if it fails.
 
-**delest** s'en charge. Vous décrivez vos services dans un fichier YAML au vocabulaire proche de Docker Compose, et delest génère les fichiers Quadlet puis les déploie, sans rien installer sur le serveur à part Podman, qu'il installe lui-même :
+**delest** takes care of that. You describe your services in a YAML file with a vocabulary close to Docker Compose, and delest generates the Quadlet files and deploys them, installing nothing on the server except Podman, which it installs itself:
 
-- **Léger** : un binaire Rust unique, pas d'agent ni de démon à maintenir côté serveur.
-- **Rapide** : seuls les fichiers modifiés sont envoyés, seuls les services concernés sont redémarrés.
-- **Sûr** : chaque changement est validé avant d'être appliqué, et annulé automatiquement s'il échoue.
-- **Familier** : une seule description YAML, versionnable dans Git, avec complétion et validation dans l'éditeur grâce à un JSON Schema. Aucune connaissance de Quadlet n'est nécessaire.
-- **Transparent** : sur le serveur, delest ne fait que ce que vous feriez à la main (déposer des fichiers Quadlet, `systemctl`, `journalctl`).
+- **Light**: a single Rust binary, no agent or daemon to maintain on the server.
+- **Fast**: only modified files are sent, only the affected services are restarted.
+- **Safe**: every change is validated before being applied, and automatically reverted if it fails.
+- **Familiar**: a single YAML description, versionable in Git, with completion and validation in the editor through a JSON Schema. No knowledge of Quadlet is needed.
+- **Transparent**: on the server, delest only does what you would do by hand (placing Quadlet files, `systemctl`, `journalctl`).
 
-## Ce que delest ne fait pas
+## What delest does not do
 
-- Ce n'est **pas un orchestrateur** : pas de placement automatique, pas de réseau entre machines, pas de découverte de services. Chaque hôte est géré indépendamment.
-- Il ne **construit pas d'images** et n'héberge pas de registre : il déploie des images déjà publiées.
-- Il ne remplace pas un outil de supervision : il vérifie l'état au moment du déploiement, pas en continu.
+- It is **not an orchestrator**: no automatic placement, no cross-machine networking, no service discovery. Each host is managed independently.
+- It does **not build images** or host a registry: it deploys images that are already published.
+- It does not replace a monitoring tool: it checks state at deployment time, not continuously.
 
-Si vous cherchez un cluster multi-machines, regardez plutôt des outils comme Uncloud ou Nomad.
+If you are looking for a multi-machine cluster, look at tools like Uncloud or Nomad instead.
 
-## Prérequis
+## Requirements
 
-**Sur le serveur :**
+**On the server:**
 
-- Linux avec systemd et cgroup v2
-- Un accès SSH **en root** par clé (voir `docs/adr/0004-connexion-root-et-installation-podman.md`). Root ne sert qu'à préparer l'hôte : les conteneurs, eux, tournent sans privilèges
-- Une distribution utilisant apt ou dnf et fournissant **Podman 6.2.1 ou plus récent** : `delest init` l'installe ou le met à jour
+- Linux with systemd and cgroup v2
+- **Root** SSH access with a key (see `docs/adr/0004-root-connection-and-podman-installation.md`). Root is only used to prepare the host: the containers themselves run without privileges
+- A distribution using apt or dnf and providing **Podman 6.2.1 or later**: `delest init` installs or upgrades it
 
-**Sur votre poste :** un client `ssh` et le binaire `delest`.
+**On your machine:** an `ssh` client and the `delest` binary.
 
 ## Installation
 
 ```bash
-# depuis les sources (une fois publié sur crates.io)
+# from source (once published on crates.io)
 cargo install delest
 
-# ou depuis le dépôt
-git clone https://github.com/<vous>/delest
+# or from the repository
+git clone https://github.com/<you>/delest
 cd delest
 cargo install --path .
 ```
 
-## Démarrage rapide
+## Quick start
 
 ```bash
-# 1. Préparer l'hôte : installe ou met à jour Podman (6.2.1 minimum)
+# 1. Prepare the host: installs or upgrades Podman (6.2.1 minimum)
 delest init root@203.0.113.10
 
-# 2. Relire les fichiers Quadlet générés depuis ./delest.yaml
+# 2. Review the Quadlet files generated from ./delest.yaml
 delest generate out/
 
-# 3. Voir ce qui changerait sur l'hôte, sans rien modifier
+# 3. See what would change on the host, without modifying anything
 delest plan
 
-# 4. Appliquer
+# 4. Apply
 delest apply
 
-# 5. Vérifier (à venir)
+# 5. Check (coming)
 delest status
 delest logs app -f
 ```
 
 ## Description
 
-Tout se déclare dans un seul fichier, `delest.yaml`, que delest cherche dans le dossier courant :
+Everything is declared in a single file, `delest.yaml`, which delest looks for in the current directory:
 
 ```yaml
 # deploy/delest.yaml
-project: monapp
+project: myapp
 
 hosts:
   prod-1: { address: root@203.0.113.10 }
@@ -88,17 +88,17 @@ services:
     image: docker.io/library/postgres:17
     volumes:
       - app-db:/var/lib/postgresql/data
-      - ./init:/docker-entrypoint-initdb.d:ro   # ~delest/monapp/init sur l'hôte
+      - ./init:/docker-entrypoint-initdb.d:ro   # ~delest/myapp/init on the host
     environment:
-      POSTGRES_PASSWORD: ${DB_PASSWORD}   # lu dans l'environnement de delest
+      POSTGRES_PASSWORD: ${DB_PASSWORD}   # read from delest's environment
   app:
-    image: ghcr.io/moi/app:1.4.2
+    image: ghcr.io/me/app:1.4.2
     ports:
-      - app.example.com:8000          # HTTPS via le reverse proxy, certificat automatique
+      - app.example.com:8000          # HTTPS through the reverse proxy, automatic certificate
       - www.example.com:8000
     depends_on: [app-db]
     restart: on-failure
-    # delest attend que le service soit sain avant de considérer le déploiement réussi
+    # delest waits for the service to be healthy before considering the deployment successful
     healthcheck:
       test: curl -f http://localhost:8000/healthz
       interval: 5s
@@ -106,92 +106,92 @@ services:
       start_period: 30s
 ```
 
-Le vocabulaire s'inspire de Docker Compose, mais delest **n'est pas compatible avec Compose** : seuls les champs ci-dessous sont acceptés, et tout champ inconnu est une erreur.
+The vocabulary is inspired by Docker Compose, but delest **is not compatible with Compose**: only the fields below are accepted, and any unknown field is an error.
 
-| Champ d'un service | Rôle |
+| Service field | Role |
 |---|---|
-| `image` | Image à exécuter (déjà publiée) |
-| `command` | Commande qui remplace celle de l'image |
-| `environment` | Variables d'environnement ; `${VAR}` est remplacé par la valeur de la machine qui lance delest |
-| `ports` | `domaine:port[/https\|/http]` : publié via le reverse proxy (HTTPS par défaut). `[ip:]hôte:conteneur[/tcp\|/udp]` : port de l'hôte, 1024 ou plus, hors 8080 et 8443 |
-| `volumes` | Volumes nommés (déclarés sous `volumes:`) ou dossiers relatifs (`./data:/data`, soit `~delest/<projet>/data` sur l'hôte) ; chemins absolus et `..` refusés |
-| `networks` | Réseaux déclarés sous `networks:` ; par défaut, le réseau du projet |
-| `depends_on` | Services à démarrer avant celui-ci |
-| `restart` | `no`, `always` ou `on-failure` |
+| `image` | Image to run (already published) |
+| `command` | Command replacing the image's |
+| `environment` | Environment variables; `${VAR}` is replaced with the value from the machine running delest |
+| `ports` | `domain:port[/https\|/http]`: published through the reverse proxy (HTTPS by default). `[ip:]host:container[/tcp\|/udp]`: host port, 1024 or above, except 8080 and 8443 |
+| `volumes` | Named volumes (declared under `volumes:`) or relative directories (`./data:/data`, i.e. `~delest/<project>/data` on the host); absolute paths and `..` are rejected |
+| `networks` | Networks declared under `networks:`; by default, the project's network |
+| `depends_on` | Services to start before this one |
+| `restart` | `no`, `always` or `on-failure` |
 | `healthcheck` | `test`, `interval`, `retries`, `start_period` |
 
-Quelques règles :
+A few rules:
 
-- Tous les hôtes reçoivent les mêmes services : une description correspond à **un seul environnement**. Staging a sa propre description, car deux hôtes servant le même domaine se disputeraient son certificat.
-- Un domaine ne peut être publié qu'une fois, sur un seul port d'un seul service, mais plusieurs domaines peuvent viser le même port.
-- Ce que delest crée sur un hôte est préfixé par le nom du projet (`monapp-app`), ce qui permet à plusieurs projets de cohabiter. Les services d'un projet partagent un réseau par défaut et s'y joignent par leur nom court (`app-db`).
-- Une variable `${VAR}` absente fait échouer la génération (`$$` donne un `$` littéral). delest ne gère pas les secrets : la valeur reste hors de Git, mais elle est écrite en clair sur l'hôte.
+- All hosts receive the same services: a description matches **a single environment**. Staging has its own description, since two hosts serving the same domain would fight over its certificate.
+- A domain can only be published once, on a single port of a single service, but several domains can target the same port.
+- What delest creates on a host is prefixed with the project name (`myapp-app`), which lets several projects coexist. A project's services share a default network and reach each other by their short name (`app-db`).
+- A missing `${VAR}` variable makes generation fail (`$$` gives a literal `$`). delest does not manage secrets: the value stays out of Git, but it is written in clear text on the host.
 
-Pour la complétion et la validation dans l'éditeur, delest fournira un JSON Schema, à référencer en tête du fichier (`# yaml-language-server: $schema=…`). En attendant, `delest generate` valide le fichier et signale chaque erreur avec le service concerné.
+For completion and validation in the editor, delest will provide a JSON Schema, to reference at the top of the file (`# yaml-language-server: $schema=…`). Meanwhile, `delest generate` validates the file and reports each error with the service concerned.
 
-> Définissez un `healthcheck` dès que possible : sans lui, un service qui démarre mais répond en erreur passerait pour un succès. `generate` (et à terme `plan`) affiche un avertissement s'il manque.
+> Define a `healthcheck` whenever possible: without it, a service that starts but answers with errors would pass as a success. `generate` (and eventually `plan`) prints a warning when it is missing.
 
-### Hôtes et SSH
+### Hosts and SSH
 
-L'authentification SSH passe par votre configuration habituelle (`~/.ssh/config`, agent SSH). Elle doit se faire sans saisie : une clé protégée par une phrase de passe doit être chargée dans l'agent (`ssh-add`).
+SSH authentication goes through your usual configuration (`~/.ssh/config`, SSH agent). It must be non-interactive: a passphrase-protected key must be loaded in the agent (`ssh-add`).
 
-Une adresse s'écrit `[root@]host[:port]`. Sans utilisateur ni port, ce sont ceux de `~/.ssh/config` qui s'appliquent (port 22 par défaut) ; delest vérifie sur l'hôte que la connexion est bien en root. Les alias de `~/.ssh/config` fonctionnent. IPv6 n'est pas encore pris en charge.
+An address is written `[root@]host[:port]`. Without a user or port, those of `~/.ssh/config` apply (port 22 by default); delest checks on the host that the connection is indeed root. `~/.ssh/config` aliases work. IPv6 is not supported yet.
 
-## Commandes
+## Commands
 
-| Commande | Rôle |
+| Command | Role |
 |---|---|
-| `delest init <adresse>` | Se connecte en root (`[root@]host[:port]`), installe Podman ou le met à jour s'il est plus ancien que 6.2.1, crée l'utilisateur `delest` et active son `linger`, installe le reverse proxy et la redirection nftables de 80 et 443, et ouvre 8080/8443 dans firewalld s'il est actif. Peut être relancée sans risque |
-| `delest generate <dossier>` | Génère les fichiers Quadlet et les sites du reverse proxy (`<projet>.caddy`) de `./delest.yaml` dans un dossier local, sans connexion, pour les relire |
-| `delest plan` | Valide la description, génère les fichiers Quadlet et les compare au serveur, sans rien changer |
-| `delest apply` | Génère, envoie, valide, recharge systemd, redémarre les services modifiés et attend leur état sain |
-| `delest status` | État des services systemd et des conteneurs |
-| `delest logs <service> [-f]` | Journaux d'un service (`journalctl -u`) |
-| `delest rollback <service>` | Revient à la version précédente des fichiers |
+| `delest init <address>` | Connects as root (`[root@]host[:port]`), installs Podman or upgrades it if older than 6.2.1, creates the `delest` user and enables its `linger`, installs the reverse proxy and the nftables redirection of 80 and 443, and opens 8080/8443 in firewalld if it is active. Safe to rerun |
+| `delest generate <dir>` | Generates the Quadlet files and reverse proxy sites (`<project>.caddy`) of `./delest.yaml` into a local directory, without connecting, for review |
+| `delest plan` | Validates the description, generates the Quadlet files and compares them with the server, without changing anything |
+| `delest apply` | Generates, sends, validates, reloads systemd, restarts the modified services and waits for them to be healthy |
+| `delest status` | State of the systemd services and containers |
+| `delest logs <service> [-f]` | A service's logs (`journalctl -u`) |
+| `delest rollback <service>` | Goes back to the previous version of the files |
 
-`plan` et `apply` traitent les hôtes de `delest.yaml` un par un. `apply` applique directement, sans demander de confirmation : lancez `plan` d'abord.
+`plan` and `apply` process the hosts of `delest.yaml` one by one. `apply` applies directly, without asking for confirmation: run `plan` first.
 
-À venir : `--host <nom>` pour cibler un hôte, `--service <nom>` pour un seul service.
+Coming: `--host <name>` to target one host, `--service <name>` for a single service.
 
-`delest` retourne un code de sortie non nul en cas d'échec, ce qui le rend utilisable dans un pipeline.
+`delest` returns a non-zero exit code on failure, which makes it usable in a pipeline.
 
-## Comment fonctionne `apply`
+## How `apply` works
 
-1. **Comparaison** : delest valide `delest.yaml`, en génère les fichiers Quadlet et les sites du reverse proxy, puis les compare au contenu actuel de l'hôte. Un domaine déjà publié par un autre projet arrête tout.
-2. **Validation** de l'ensemble des fichiers qu'aurait l'hôte, avec le générateur Quadlet en mode essai (`quadlet -user -dryrun`) dans un dossier temporaire. En cas d'erreur, **rien n'est modifié**.
-3. **Préparation** : création des dossiers montés (`~delest/<projet>/…`) et téléchargement des images modifiées, avant d'arrêter quoi que ce soit.
-4. **Remplacement atomique** des fichiers modifiés et retrait de ceux qui ont disparu de `delest.yaml`, après l'arrêt de leurs services.
-5. **`systemctl --user daemon-reload`** pour l'utilisateur `delest`, puis redémarrage des services modifiés, dans l'ordre de leurs dépendances (`depends_on`). Avec un `healthcheck`, le démarrage attend que le service soit sain.
-6. **En cas d'échec** : affichage de la fin des journaux du service en échec, puis restauration des anciens fichiers et redémarrage de l'ancienne version.
-7. **Reverse proxy** : si les sites du projet ont changé, ils sont rechargés sans coupure. S'ils sont refusés, les précédents sont remis.
+1. **Comparison**: delest validates `delest.yaml`, generates its Quadlet files and reverse proxy sites, then compares them with the host's current content. A domain already published by another project stops everything.
+2. **Validation** of the full set of files the host would have, with the Quadlet generator in dry-run mode (`quadlet -user -dryrun`) in a temporary directory. On error, **nothing is modified**.
+3. **Preparation**: creation of the mounted directories (`~delest/<project>/…`) and pulling of the modified images, before stopping anything.
+4. **Atomic replacement** of the modified files and removal of those that disappeared from `delest.yaml`, after stopping their services.
+5. **`systemctl --user daemon-reload`** for the `delest` user, then restart of the modified services, in their dependency order (`depends_on`). With a `healthcheck`, the start waits for the service to be healthy.
+6. **On failure**: the tail of the failing service's logs is printed, then the old files are restored and the old version restarted.
+7. **Reverse proxy**: if the project's sites changed, they are reloaded without downtime. If they are rejected, the previous ones are put back.
 
-> Sans `healthcheck`, un service est considéré comme démarré dès que son conteneur est lancé : un conteneur qui s'arrête aussitôt n'est pas détecté, et le retour arrière ne se déclenche pas.
+> Without a `healthcheck`, a service is considered started as soon as its container is launched: a container that exits immediately is not detected, and the rollback is not triggered.
 
-Un service, réseau ou volume retiré de `delest.yaml` est arrêté et son fichier Quadlet supprimé, ce que `plan` annonce. Les **données** d'un volume ne sont jamais effacées. delest ne gère que les fichiers qu'il a lui-même déposés (repérés par un commentaire d'en-tête) : il ne supprime jamais ce que vous avez posé à la main.
+A service, network or volume removed from `delest.yaml` is stopped and its Quadlet file deleted, which `plan` announces. A volume's **data** is never erased. delest only manages the files it placed itself (identified by a header comment): it never deletes what you placed by hand.
 
-## Exécution sans privilèges
+## Running without privileges
 
-delest se connecte en root, mais **aucun conteneur ne tourne en root** (voir `docs/adr/0005-services-rootless-utilisateur-delest.md`) :
+delest connects as root, but **no container runs as root** (see `docs/adr/0005-rootless-services-under-delest-user.md`):
 
-- Tous les services de tous les projets tournent en rootless sous un seul utilisateur non privilégié, `delest`, créé par `delest init`. Son `linger` est activé pour que ses services tournent sans session ouverte.
-- Les fichiers Quadlet sont déposés par root dans `/etc/containers/systemd/users/<uid>/` : l'utilisateur `delest` ne peut pas les modifier, donc un conteneur compromis ne peut pas s'y installer durablement.
-- Chaque service reçoit `NoNewPrivileges` : aucun processus du conteneur ne peut gagner de privilèges, même par un binaire setuid.
-- Les dossiers montés restent dans `~delest/<projet>/`. Les ports de l'hôte sous 1024 sont refusés.
-- Les projets d'un même hôte ne sont pas isolés entre eux : ils partagent l'utilisateur `delest`.
+- All services of all projects run rootless under a single unprivileged user, `delest`, created by `delest init`. Its `linger` is enabled so that its services run without an open session.
+- Quadlet files are placed by root in `/etc/containers/systemd/users/<uid>/`: the `delest` user cannot modify them, so a compromised container cannot persist there.
+- Each service gets `NoNewPrivileges`: no process in the container can gain privileges, even through a setuid binary.
+- Mounted directories stay within `~delest/<project>/`. Host ports below 1024 are rejected.
+- Projects on the same host are not isolated from each other: they share the `delest` user.
 
 ## Reverse proxy
 
-Chaque hôte a un reverse proxy, Caddy, installé par `delest init` dans une version fixée par delest (voir `docs/adr/0006-reverse-proxy-integre-rootless.md`). Comme dans Uncloud, on ne le déclare pas : il suffit de publier un port sous un domaine (`app.example.com:8000`).
+Each host has a reverse proxy, Caddy, installed by `delest init` in a version pinned by delest (see `docs/adr/0006-built-in-rootless-reverse-proxy.md`). As in Uncloud, you do not declare it: you just publish a port under a domain (`app.example.com:8000`).
 
-- Caddy tourne lui aussi en rootless, sous l'utilisateur `delest`, sur les ports 8080 et 8443. Une règle nftables posée par root y redirige 80 et 443.
-- Il joint les services par leur nom sur un réseau partagé, `delest-reverse-proxy`, sans publier leur port sur l'hôte. Seuls les services publiés sous un domaine rejoignent ce réseau.
-- Chaque projet dépose son propre fichier de sites. `apply` refuse un domaine déjà pris par un autre projet.
-- Les certificats sont obtenus automatiquement et gardés dans un volume dédié.
+- Caddy also runs rootless, under the `delest` user, on ports 8080 and 8443. An nftables rule set by root redirects 80 and 443 there.
+- It reaches services by name on a shared network, `delest-reverse-proxy`, without publishing their port on the host. Only services published under a domain join this network.
+- Each project places its own sites file. `apply` rejects a domain already taken by another project.
+- Certificates are obtained automatically and kept in a dedicated volume.
 
-## Intégration continue
+## Continuous integration
 
 ```yaml
-# .github/workflows/deploy.yml (dépôt d'infrastructure)
+# .github/workflows/deploy.yml (infrastructure repository)
 name: deploy
 on:
   push:
@@ -203,66 +203,66 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Clé SSH
+      - name: SSH key
         run: |
           mkdir -p ~/.ssh
           echo "${{ secrets.DEPLOY_SSH_KEY }}" > ~/.ssh/id_ed25519
           chmod 600 ~/.ssh/id_ed25519
           ssh-keyscan -H ${{ secrets.DEPLOY_HOST }} >> ~/.ssh/known_hosts
-      - name: Déployer
+      - name: Deploy
         run: delest apply
         working-directory: deploy
 ```
 
-Conseil : gardez le déploiement dans un **dépôt d'infrastructure séparé** de celui de l'application, et mettez à jour le tag de l'image avec un outil comme Renovate ou Dependabot.
+Tip: keep the deployment in an **infrastructure repository separate** from the application's, and update the image tag with a tool like Renovate or Dependabot.
 
-## Sécurité
+## Security
 
-- delest se connecte en **root** : utilisez une **clé SSH dédiée** au déploiement et protégez-la en conséquence (secret de CI, agent SSH).
-- delest accepte la clé d'un hôte inconnu à la première connexion (`StrictHostKeyChecking=accept-new`), puis refuse toute clé qui change. Pour vérifier l'empreinte dès le départ, ajoutez-la vous-même à `known_hosts` avant le premier `delest init`.
-- delest n'exécute que le gestionnaire de paquets (apt ou dnf, pour Podman, lors de `init`), `nft` (redirection de 80 et 443), `systemctl`, `journalctl` et des commandes de gestion de fichiers dans les dossiers Quadlet : aucun code de votre dépôt n'est exécuté sur le serveur par l'outil lui-même.
-- Les valeurs sensibles (mots de passe, jetons) ne doivent pas figurer dans `delest.yaml` : utilisez l'interpolation `${VAR}` alimentée par les secrets de votre CI. delest ne gère pas encore les secrets Podman : la valeur est écrite en clair dans le fichier Quadlet sur l'hôte.
+- delest connects as **root**: use a **dedicated SSH key** for deployment and protect it accordingly (CI secret, SSH agent).
+- delest accepts an unknown host's key on first connection (`StrictHostKeyChecking=accept-new`), then rejects any key that changes. To check the fingerprint from the start, add it to `known_hosts` yourself before the first `delest init`.
+- delest only runs the package manager (apt or dnf, for Podman, during `init`), `nft` (redirection of 80 and 443), `systemctl`, `journalctl` and file management commands in the Quadlet directories: no code from your repository is run on the server by the tool itself.
+- Sensitive values (passwords, tokens) must not appear in `delest.yaml`: use `${VAR}` interpolation fed by your CI secrets. delest does not manage Podman secrets yet: the value is written in clear text in the Quadlet file on the host.
 
-## Feuille de route
+## Roadmap
 
-- [x] `init` : connexion root, Podman 6.2.1, utilisateur `delest`, reverse proxy Caddy et redirection nftables
-- [x] Génération des fichiers Quadlet et des sites du reverse proxy depuis `delest.yaml` (`generate`)
-- [x] `plan` et `apply`, avec validation préalable, attente de la santé, journaux et retour arrière en cas d'échec
+- [x] `init`: root connection, Podman 6.2.1, `delest` user, Caddy reverse proxy and nftables redirection
+- [x] Generation of Quadlet files and reverse proxy sites from `delest.yaml` (`generate`)
+- [x] `plan` and `apply`, with prior validation, health wait, logs and rollback on failure
 - [ ] JSON Schema, `status`, `logs`, `--host`, `--service`
-- [ ] `rollback` vers une version antérieure (hors échec de déploiement)
-- [ ] Plusieurs hôtes pour un même environnement (en parallèle ou un par un ; certificats partagés à prévoir)
-- [ ] `replicas` et mises à jour sans coupure (plusieurs conteneurs par service, redémarrage séquentiel derrière un reverse proxy)
-- [ ] Secrets Podman
-- [ ] Isolation entre projets (un utilisateur par projet)
-- [ ] Durcissement par service (`cap_drop`, `read_only`)
-- [ ] Pods et images (`.pod`, `.image`)
-- [ ] Sortie lisible par machine (`--output json`)
-- [ ] Mode agent optionnel sur le serveur
+- [ ] `rollback` to an earlier version (outside of a failed deployment)
+- [ ] Several hosts for the same environment (in parallel or one by one; shared certificates to plan for)
+- [ ] `replicas` and zero-downtime updates (several containers per service, sequential restart behind a reverse proxy)
+- [ ] Podman secrets
+- [ ] Isolation between projects (one user per project)
+- [ ] Per-service hardening (`cap_drop`, `read_only`)
+- [ ] Pods and images (`.pod`, `.image`)
+- [ ] Machine-readable output (`--output json`)
+- [ ] Optional agent mode on the server
 
-## Comparaison
+## Comparison
 
 | | delest | Uncloud | Kamal | Ansible |
 |---|---|---|---|---|
-| Moteur | Podman + Quadlet | Docker | Docker | au choix |
-| Démon sur le serveur | non | oui | non | non |
-| Multi-machines coordonnées | non (hôtes indépendants) | oui | partiel | oui, à écrire |
-| Intégration systemd | native | non | non | à écrire |
+| Engine | Podman + Quadlet | Docker | Docker | your choice |
+| Daemon on the server | no | yes | no | no |
+| Coordinated multi-machine | no (independent hosts) | yes | partial | yes, to write |
+| systemd integration | native | no | no | to write |
 
-## Développement
+## Development
 
-La version de Rust est fixée dans `mise.toml`. Docker (pour les tests) n'est pas géré par mise.
+The Rust version is pinned in `mise.toml`. Docker (for the tests) is not managed by mise.
 
 ```bash
-mise install        # installe la toolchain Rust du projet
+mise install        # installs the project's Rust toolchain
 cargo build
-cargo test          # nécessite Docker : lance un sshd Debian via testcontainers
-cargo test -- --ignored installation_reelle   # installe Podman sur un Fedora (lent, réseau)
-cargo test -- --ignored deploiement_reel      # init + apply sur un Fedora avec systemd (conteneur privilégié, réseau)
-delest init <adresse>   # avec mise activé, le binaire de target/debug est dans le PATH du projet
+cargo test          # requires Docker: starts a Debian sshd through testcontainers
+cargo test -- --ignored real_install      # installs Podman on a Fedora (slow, network)
+cargo test -- --ignored real_deployment   # init + apply on a Fedora with systemd (privileged container, network)
+delest init <address>   # with mise enabled, the target/debug binary is on the project PATH
 ```
 
-Les contributions sont les bienvenues : ouvrez une issue pour discuter avant une grosse modification.
+Contributions are welcome: open an issue to discuss before a large change.
 
-## Licence
+## License
 
-À définir (MIT ou Apache-2.0 suggérées).
+To be decided (MIT or Apache-2.0 suggested).
