@@ -1,6 +1,6 @@
 mod apply;
 mod description;
-mod hote;
+mod host;
 mod podman;
 mod ssh;
 
@@ -10,7 +10,7 @@ use anyhow::{Context, Result, ensure};
 use clap::{Parser, Subcommand};
 
 #[derive(Parser)]
-#[command(version, about = "Délestez vos déploiements.")]
+#[command(version, about = "Offload your deployments.")]
 struct Cli {
     #[command(subcommand)]
     command: Command,
@@ -18,74 +18,74 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Prépare un hôte : Podman, utilisateur delest, reverse proxy et redirection de 80/443
+    /// Prepare a host: Podman, delest user, reverse proxy and 80/443 redirection
     Init {
-        /// [root@]host[:port] (port 22 ou celui de ~/.ssh/config par défaut)
-        adresse: String,
+        /// [root@]host[:port] (port 22 or the one from ~/.ssh/config by default)
+        address: String,
     },
-    /// Montre ce qu'apply changerait sur chaque hôte de ./delest.yaml, sans rien modifier
+    /// Show what apply would change on each host of ./delest.yaml, without modifying anything
     Plan,
-    /// Applique ./delest.yaml sur chaque hôte, avec retour arrière en cas d'échec
+    /// Apply ./delest.yaml to each host, rolling back on failure
     Apply,
-    /// Génère les fichiers Quadlet et les sites du reverse proxy de ./delest.yaml dans un dossier local
+    /// Generate the Quadlet files and reverse proxy sites of ./delest.yaml into a local directory
     Generate {
-        /// Dossier de sortie (créé si besoin)
-        dossier: PathBuf,
+        /// Output directory (created if needed)
+        dir: PathBuf,
     },
 }
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
     match Cli::parse().command {
-        Command::Init { adresse } => {
-            let session = ssh::connect(&ssh::Adresse::parse(&adresse)?).await?;
-            let host = ssh::run(&session, "hostname", &[]).await?;
+        Command::Init { address } => {
+            let session = ssh::connect(&ssh::Address::parse(&address)?).await?;
+            let hostname = ssh::run(&session, "hostname", &[]).await?;
             let res = async {
-                let version = podman::installer(&session).await?;
-                println!("{host} : Podman {version}");
-                hote::preparer(&session).await?;
-                println!("{host} : utilisateur delest, reverse proxy et redirection de 80/443 en place");
+                let version = podman::install(&session).await?;
+                println!("{hostname}: Podman {version}");
+                host::prepare(&session).await?;
+                println!("{hostname}: delest user, reverse proxy and 80/443 redirection in place");
                 anyhow::Ok(())
             }
             .await;
             session.close().await?;
             res?;
         }
-        Command::Plan => deployer(false).await?,
-        Command::Apply => deployer(true).await?,
-        Command::Generate { dossier } => {
-            let d = charger()?;
-            std::fs::create_dir_all(&dossier)?;
-            for u in d.unites(|v| std::env::var(v).ok())?.into_iter().chain(d.sites()?) {
-                std::fs::write(dossier.join(&u.fichier), u.contenu)?;
-                println!("{}", u.fichier);
+        Command::Plan => deploy(false).await?,
+        Command::Apply => deploy(true).await?,
+        Command::Generate { dir } => {
+            let d = load()?;
+            std::fs::create_dir_all(&dir)?;
+            for u in d.units(|v| std::env::var(v).ok())?.into_iter().chain(d.sites()?) {
+                std::fs::write(dir.join(&u.file), u.content)?;
+                println!("{}", u.file);
             }
         }
     }
     Ok(())
 }
 
-fn charger() -> Result<description::Description> {
-    let yaml = std::fs::read_to_string("delest.yaml").context("lecture de ./delest.yaml")?;
+fn load() -> Result<description::Description> {
+    let yaml = std::fs::read_to_string("delest.yaml").context("reading ./delest.yaml")?;
     let d = description::Description::parse(&yaml)?;
-    for s in d.sans_healthcheck() {
-        eprintln!("attention : le service « {s} » n'a pas de healthcheck");
+    for s in d.without_healthcheck() {
+        eprintln!("warning: service \"{s}\" has no healthcheck");
     }
     Ok(d)
 }
 
-/// `plan` (sans rien modifier) ou `apply`, hôte par hôte.
-async fn deployer(appliquer: bool) -> Result<()> {
-    let d = charger()?;
-    let unites = d.unites(|v| std::env::var(v).ok())?;
+/// `plan` (without modifying anything) or `apply`, host by host.
+async fn deploy(apply: bool) -> Result<()> {
+    let d = load()?;
+    let units = d.units(|v| std::env::var(v).ok())?;
     let sites = d.sites()?;
-    ensure!(!d.hosts.is_empty(), "aucun hôte dans delest.yaml");
-    for (nom, h) in &d.hosts {
-        println!("{nom} ({}) :", h.address);
-        let session = ssh::connect(&ssh::Adresse::parse(&h.address)?).await?;
-        let res = apply::deployer(&session, &d, &unites, sites.as_ref(), appliquer).await;
+    ensure!(!d.hosts.is_empty(), "no host in delest.yaml");
+    for (name, h) in &d.hosts {
+        println!("{name} ({}):", h.address);
+        let session = ssh::connect(&ssh::Address::parse(&h.address)?).await?;
+        let res = apply::deploy(&session, &d, &units, sites.as_ref(), apply).await;
         session.close().await?;
-        res.with_context(|| format!("hôte « {nom} »"))?;
+        res.with_context(|| format!("host \"{name}\""))?;
     }
     Ok(())
 }

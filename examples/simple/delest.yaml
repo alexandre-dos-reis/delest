@@ -1,7 +1,7 @@
-# Exemple minimal : une application web publiée en HTTPS, avec sa base de données.
+# Minimal example: a web application published over HTTPS, with its database.
 #
-#   cd exemples/simple
-#   DB_PASSWORD=changez-moi delest generate out/   # fichiers Quadlet et sites du reverse proxy
+#   cd examples/simple
+#   DB_PASSWORD=change-me delest generate out/   # Quadlet files and reverse proxy sites
 
 project: simple
 
@@ -16,7 +16,7 @@ services:
     image: docker.io/library/postgres:17
     volumes: ["db:/var/lib/postgresql/data"]
     environment:
-      POSTGRES_PASSWORD: ${DB_PASSWORD}   # lu dans l'environnement de la machine qui lance delest
+      POSTGRES_PASSWORD: ${DB_PASSWORD}   # read from the environment of the machine running delest
     restart: always
     healthcheck:
       test: pg_isready -U postgres
@@ -25,7 +25,7 @@ services:
 
   web:
     image: docker.io/library/nginx:1.27-alpine
-    ports: ["simple.example.com:80"]   # HTTPS via le reverse proxy, certificat automatique
+    ports: ["simple.example.com:80"]   # HTTPS through the reverse proxy, automatic certificate
     depends_on: [db]
     restart: on-failure
     healthcheck:
